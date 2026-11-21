@@ -1,6 +1,7 @@
 import type { DeCA } from "./types";
 import { supabase, supabaseStorageUrl } from "./lib/supabase";
 import { loadUserEmpresaHabitualForDeCA } from "./empresasHabitualesSupabaseService";
+import { resolveUserTransportistaHabitualForDeCA } from "./transportistasHabitualesSupabaseService";
 
 export type DecaRow = {
   id: string;
@@ -16,6 +17,7 @@ export type DecaRow = {
   destinatario_codigo_postal: string | null;
   destinatario_pais: string | null;
   transportista: string | null;
+  transportista_habitual_id: string | null;
   transportista_nif: string | null;
   transportista_direccion: string | null;
   transportista_ciudad: string | null;
@@ -43,6 +45,7 @@ export type DecaRow = {
   pdf_sha256: string | null;
   emission_request_id: string | null;
   emission_started_at: string | null;
+  emission_error: string | null;
 };
 
 type DecaEmissionMetadata =
@@ -52,7 +55,8 @@ type DecaEmissionMetadata =
   | "pdf_version"
   | "pdf_sha256"
   | "emission_request_id"
-  | "emission_started_at";
+  | "emission_started_at"
+  | "emission_error";
 
 export type DecaInsert = Omit<
   DecaRow,
@@ -85,7 +89,7 @@ export type FinalizeDecaEmissionInput = {
 };
 
 const DECA_COLUMNS =
-  "id,user_id,deleted_at,estado,fecha,empresa_habitual_id,cargador,cargador_nif,destinatario,destinatario_nif,destinatario_codigo_postal,destinatario_pais,transportista,transportista_nif,transportista_direccion,transportista_ciudad,transportista_codigo_postal,transportista_provincia,transportista_pais,transportista_telefono,transportista_email,transportista_notas,mercancia,bultos,peso_bruto,matricula,origen,destino,ciudad_destino,referencia_albaran,observaciones,created_at,updated_at,emitted_at,pdf_path,pdf_public_url,pdf_version,pdf_sha256,emission_request_id,emission_started_at";
+  "id,user_id,deleted_at,estado,fecha,empresa_habitual_id,cargador,cargador_nif,destinatario,destinatario_nif,destinatario_codigo_postal,destinatario_pais,transportista,transportista_habitual_id,transportista_nif,transportista_direccion,transportista_ciudad,transportista_codigo_postal,transportista_provincia,transportista_pais,transportista_telefono,transportista_email,transportista_notas,mercancia,bultos,peso_bruto,matricula,origen,destino,ciudad_destino,referencia_albaran,observaciones,created_at,updated_at,emitted_at,pdf_path,pdf_public_url,pdf_version,pdf_sha256,emission_request_id,emission_started_at,emission_error";
 
 const DECA_PDF_BUCKET = "deca-pdf";
 
@@ -163,6 +167,7 @@ const UPDATE_COLUMNS = [
   "destinatario_codigo_postal",
   "destinatario_pais",
   "transportista",
+  "transportista_habitual_id",
   "transportista_nif",
   "transportista_direccion",
   "transportista_ciudad",
@@ -299,27 +304,50 @@ export async function insertUserDeca(deca: DeCA): Promise<DecaRow> {
     deca.cargadorNif,
     deca.cargador,
   );
+  const transportista = await resolveUserTransportistaHabitualForDeCA(
+    deca.transportistaId,
+    deca.transportistaNif,
+    deca.transportista,
+  );
   const payload: DecaInsert = {
     user_id: userId,
     estado: mapLocalDecaStatusToSupabase(deca.estado),
     fecha: nullableText(deca.fecha),
     empresa_habitual_id: cargador?.id ?? null,
     cargador: nullableText(deca.cargador),
-    cargador_nif: nullableText(deca.cargadorNif),
+    cargador_nif: nullableText(deca.cargadorNif ?? cargador?.nif),
     destinatario: nullableText(deca.destinatario),
     destinatario_nif: nullableText(deca.destinatarioNif),
     destinatario_codigo_postal: nullableText(deca.destinatarioCodigoPostal),
     destinatario_pais: nullableText(deca.destinatarioPais),
-    transportista: nullableText(deca.transportista),
-    transportista_nif: nullableText(deca.transportistaNif),
-    transportista_direccion: nullableText(deca.transportistaDireccion),
-    transportista_ciudad: nullableText(deca.transportistaCiudad),
-    transportista_codigo_postal: nullableText(deca.transportistaCodigoPostal),
-    transportista_provincia: nullableText(deca.transportistaProvincia),
-    transportista_pais: nullableText(deca.transportistaPais),
-    transportista_telefono: nullableText(deca.transportistaTelefono),
-    transportista_email: nullableText(deca.transportistaEmail),
-    transportista_notas: nullableText(deca.transportistaNotas),
+    transportista: nullableText(deca.transportista ?? transportista?.profile.nombre),
+    transportista_habitual_id: transportista?.row.id ?? null,
+    transportista_nif: nullableText(deca.transportistaNif ?? transportista?.profile.nif),
+    transportista_direccion: nullableText(
+      deca.transportistaDireccion ?? transportista?.profile.direccion,
+    ),
+    transportista_ciudad: nullableText(
+      deca.transportistaCiudad ?? transportista?.profile.ciudad,
+    ),
+    transportista_codigo_postal: nullableText(
+      deca.transportistaCodigoPostal ?? transportista?.profile.codigoPostal,
+    ),
+    transportista_provincia: nullableText(
+      deca.transportistaProvincia ?? transportista?.profile.provincia,
+    ),
+    transportista_pais: nullableText(
+      deca.transportistaPais ?? transportista?.profile.pais,
+    ),
+    transportista_telefono: nullableText(
+      deca.transportistaTelefono ?? transportista?.profile.telefono,
+    ),
+    transportista_email: nullableText(
+      deca.transportistaEmail ?? transportista?.profile.email,
+    ),
+    transportista_notas: nullableText(
+      deca.transportistaNotas ?? transportista?.profile.notas,
+    ),
+    emission_error: null,
     mercancia: nullableText(deca.mercancia),
     bultos: nullableInteger(deca.numeroBultos, "número de bultos"),
     peso_bruto: nullableNumber(deca.pesoKg, "peso bruto"),
@@ -364,6 +392,14 @@ export async function updateUserDeca(
       changes.cargador,
     );
     updatePayload.empresa_habitual_id = cargador?.id ?? null;
+  }
+  if (Object.hasOwn(changes, "transportista_habitual_id")) {
+    const transportista = await resolveUserTransportistaHabitualForDeCA(
+      changes.transportista_habitual_id,
+      changes.transportista_nif,
+      changes.transportista,
+    );
+    updatePayload.transportista_habitual_id = transportista?.row.id ?? null;
   }
 
   const { data, error } = await supabase
@@ -553,6 +589,7 @@ export async function finalizeUserDecaEmission(
       pdf_public_url: input.location.publicUrl,
       pdf_version: 1,
       pdf_sha256: input.pdfSha256,
+      emission_error: null,
       updated_at: new Date().toISOString(),
     })
     .eq("id", input.decaId)
@@ -590,6 +627,7 @@ export async function reserveUserDecaEmission(
       estado: "EMITIENDO",
       emission_request_id: randomUUID.call(globalThis.crypto),
       emission_started_at: new Date().toISOString(),
+      emission_error: null,
     })
     .eq("id", decaId)
     .eq("user_id", userId)
@@ -602,6 +640,77 @@ export async function reserveUserDecaEmission(
   if (error) {
     return throwSupabaseError(
       "No se pudo reservar la emisión del DeCA",
+      error.message,
+    );
+  }
+  return data;
+}
+
+export async function recordUserDecaEmissionFailure(input: {
+  decaId: string;
+  emissionRequestId?: string;
+  message: string;
+  returnToDraft: boolean;
+}): Promise<DecaRow | null> {
+  const message = input.message.trim().slice(0, 2000);
+  if (!message) {
+    throw new Error("El motivo del fallo de emisión no puede estar vacío.");
+  }
+
+  if (input.returnToDraft) {
+    if (!input.emissionRequestId?.trim()) {
+      throw new Error(
+        "No se puede liberar una reserva sin el identificador de solicitud.",
+      );
+    }
+    validateDeCAPdfPathSegment(input.decaId, "del DeCA");
+    validateDeCAPdfPathSegment(
+      input.emissionRequestId,
+      "de reserva de emisión",
+    );
+    const { data, error } = await supabase
+      .rpc("record_deca_emission_failure", {
+        p_deca_id: input.decaId,
+        p_emission_request_id: input.emissionRequestId,
+        p_error_message: message,
+      })
+      .maybeSingle()
+      .returns<DecaRow>();
+    if (error) {
+      return throwSupabaseError(
+        "No se pudo registrar el fallo ni liberar la reserva del DeCA",
+        error.message,
+      );
+    }
+    return data;
+  }
+
+  const userId = await requireCurrentUserId();
+  let query = supabase
+    .from("decas")
+    .update({
+      emission_error: message,
+      updated_at: new Date().toISOString(),
+    })
+    .eq("id", input.decaId)
+    .eq("user_id", userId)
+    .is("deleted_at", null);
+
+  if (input.emissionRequestId) {
+    query = query
+      .eq("estado", "EMITIENDO")
+      .eq("emission_request_id", input.emissionRequestId);
+  } else {
+    query = query.eq("estado", "BORRADOR");
+  }
+
+  const { data, error } = await query
+    .select(DECA_COLUMNS)
+    .maybeSingle()
+    .returns<DecaRow>();
+  if (error) {
+    return throwSupabaseError(
+      "No se pudo registrar el fallo de emisión del DeCA",
       error.message,
     );
   }
@@ -630,6 +739,7 @@ export function mapSupabaseDecaToLocal(row: DecaRow): DeCA {
     cargador: row.cargador ?? "",
     cargadorNif: row.cargador_nif ?? undefined,
     transportista: row.transportista ?? "",
+    transportistaId: row.transportista_habitual_id ?? undefined,
     destinatario: row.destinatario ?? "",
     destinatarioNif: row.destinatario_nif ?? undefined,
     destinatarioCodigoPostal: row.destinatario_codigo_postal ?? undefined,
@@ -652,6 +762,7 @@ export function mapSupabaseDecaToLocal(row: DecaRow): DeCA {
     pdfSha256: row.pdf_sha256 ?? undefined,
     emissionRequestId: row.emission_request_id ?? undefined,
     emissionStartedAt: row.emission_started_at ?? undefined,
+    emissionError: row.emission_error ?? undefined,
     transportistaNif: row.transportista_nif ?? undefined,
     transportistaDireccion: row.transportista_direccion ?? undefined,
     transportistaCiudad: row.transportista_ciudad ?? undefined,

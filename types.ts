@@ -101,6 +101,7 @@ export interface DeCA {
   cargadorId?: string;
   cargadorNif?: string;
   transportista: string;
+  transportistaId?: string;
   destinatario: string;
   destinatarioNif?: string;
   destinatarioCodigoPostal?: string;
@@ -124,6 +125,7 @@ export interface DeCA {
   pdfSha256?: string | null;
   emissionRequestId?: string | null;
   emissionStartedAt?: string | null;
+  emissionError?: string | null;
   fotoAlbaran?: string;
   nombreFotoAlbaran?: string;
   transportistaNif?: string;

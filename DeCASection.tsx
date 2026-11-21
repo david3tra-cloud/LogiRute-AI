@@ -67,6 +67,10 @@ import {
   type DecaCsvPreview,
 } from "./decaCsvService";
 import {
+  resolveDeCACsvIdentityGroups,
+  resolveDeCACsvRows,
+} from "./decaCsvIdentity";
+import {
   getImageDimensions,
   recognizeDachserRegions,
   type DachserRegionTexts,
@@ -92,6 +96,7 @@ import {
   insertUserDeca,
   listUserDecas,
   mapSupabaseDecaToLocal,
+  recordUserDecaEmissionFailure,
   reserveUserDecaEmission,
   uploadOfficialDeCAPdf,
   updateUserDeca,
@@ -109,6 +114,11 @@ import {
   prepareAndReserveDeCA,
 } from "./decaEmissionPreparation";
 import { validateDeCAForEmission } from "./decaEmissionValidation";
+import {
+  runDeCAEmissionBatch,
+  type DeCAEmissionOutcome,
+} from "./decaEmissionBatch";
+import { emitDeCA } from "./decaEmissionWorkflow";
 
 const STORAGE_KEY = "transport_app_decas";
 
@@ -206,6 +216,7 @@ type DeCAForm = Pick<
   | "matriculaVehiculo"
   | "notas"
   | "transportista"
+  | "transportistaId"
   | "transportistaNif"
   | "transportistaDireccion"
   | "transportistaCiudad"
@@ -222,8 +233,11 @@ type BulkDeCACommon = Pick<
   DeCA,
   | "fecha"
   | "cargador"
+  | "cargadorId"
+  | "cargadorNif"
   | "matriculaVehiculo"
   | "transportista"
+  | "transportistaId"
   | "transportistaNif"
   | "transportistaDireccion"
   | "transportistaCiudad"
@@ -1300,6 +1314,7 @@ const createEmptyForm = (defaultCarrier?: TransportistaHabitual): DeCAForm => ({
   destinatarioCodigoPostal: "",
   destinatarioPais: "",
   transportista: defaultCarrier?.nombre ?? "",
+  transportistaId: defaultCarrier?.id ?? "",
   transportistaNif: defaultCarrier?.nif ?? "",
   transportistaDireccion: defaultCarrier?.direccion ?? "",
   transportistaCiudad: defaultCarrier?.ciudad ?? "",
@@ -1501,6 +1516,9 @@ const DeCASection: React.FC<DeCASectionProps> = ({
   const [decaCsvPreview, setDecaCsvPreview] = useState<DecaCsvPreview | null>(
     null,
   );
+  const [decaCsvIdentityChoices, setDecaCsvIdentityChoices] = useState<
+    Record<string, string>
+  >({});
   const [decaCsvReadError, setDecaCsvReadError] = useState("");
   const [decaCsvImportMessage, setDecaCsvImportMessage] = useState("");
   const [decaCsvImportError, setDecaCsvImportError] = useState("");
@@ -1511,8 +1529,11 @@ const DeCASection: React.FC<DeCASectionProps> = ({
   const [bulkCommon, setBulkCommon] = useState<BulkDeCACommon>(() => ({
     fecha: getToday(),
     cargador: "",
+    cargadorId: "",
+    cargadorNif: "",
     matriculaVehiculo: "",
     transportista: "",
+    transportistaId: "",
     transportistaNif: "",
     transportistaDireccion: "",
     transportistaCiudad: "",
@@ -1555,9 +1576,10 @@ const DeCASection: React.FC<DeCASectionProps> = ({
   const [documentMessage, setDocumentMessage] = useState("");
   const [emissionAction, setEmissionAction] = useState<EmissionAction>("idle");
   const [emissionMessage, setEmissionMessage] = useState("");
-  const [emissionRetryIds, setEmissionRetryIds] = useState<Set<string>>(
-    () => new Set(),
-  );
+  const [bulkEmissionBusy, setBulkEmissionBusy] = useState(false);
+  const [bulkEmissionMessage, setBulkEmissionMessage] = useState("");
+  const bulkEmissionInProgressRef = useRef(false);
+  const recoveredEmissionIdsRef = useRef(new Set<string>());
   const [view, setView] = useState<SectionView>("list");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const selectedIdRef = useRef(selectedId);
@@ -3250,449 +3272,100 @@ const DeCASection: React.FC<DeCASectionProps> = ({
     });
   };
 
-  const reserveSelectedDeCAEmission = async () => {
-    if (!selectedDeCA || !isSelectedDeCADraft || emissionAction === "reserving")
-      return;
-
-    const decaId = selectedDeCA.id;
-    const lease = emissionReservationGateRef.current.acquire(decaId);
-    if (!lease) return;
-
-    const expectedUserId = sessionUserIdRef.current;
-    let handled = false;
-    const isCurrentOperation = () =>
-      Boolean(
-        expectedUserId &&
-          mountedRef.current &&
-          emissionReservationGateRef.current.isCurrent(lease) &&
-          selectedIdRef.current === decaId &&
-          sessionUserIdRef.current === expectedUserId,
-      );
-
-    setEmissionAction("reserving");
-    setEmissionMessage("");
-    try {
-      if (!expectedUserId) {
-        setEmissionAction("error");
-        setEmissionMessage(
-          "No se pudo verificar la sesión actual. No se reservó el DeCA.",
+  const processDeCAEmission = async (
+    decaId: string,
+    quiet = false,
+  ): Promise<DeCAEmissionOutcome> => {
+    recoveredEmissionIdsRef.current.add(decaId);
+    const result = await emitDeCA(decaId, {
+      expectedUserId: sessionUserIdRef.current,
+      gate: emissionReservationGateRef.current,
+      getCurrentUserId,
+      readRemoteDeCA: getUserDecaById,
+      resolveCarrier: (row) => {
+        const deca = mapSupabaseDecaToLocal(row);
+        return loadUserEmpresaHabitualForDeCA(
+          deca.cargadorId,
+          deca.cargadorNif,
+          deca.cargador,
         );
-        handled = true;
-        return;
-      }
-      if (
-        !window.confirm(
-          "¿Reservar la emisión de este DeCA? El documento pasará a EMITIENDO; después tendrás que finalizar la emisión para subir el PDF oficial.",
-        )
-      ) {
-        setEmissionAction("idle");
-        handled = true;
-        return;
-      }
-
-      const result = await prepareAndReserveDeCA({
-        decaId,
-        expectedUserId,
-        lease,
-        gate: emissionReservationGateRef.current,
-        getCurrentUserId,
-        readRemoteDeCA: getUserDecaById,
-        isOwnedByUser: (row, userId) => row.user_id === userId,
-        isDraft: (row) => row.estado === "BORRADOR",
-        sameDraft: (before, after) =>
-          before.id === after.id &&
-          before.user_id === after.user_id &&
-          before.estado === after.estado &&
-          before.deleted_at === after.deleted_at &&
-          before.updated_at === after.updated_at &&
-          before.empresa_habitual_id === after.empresa_habitual_id &&
-          before.cargador_nif === after.cargador_nif &&
-          before.cargador === after.cargador,
-        resolveCarrier: (row) => {
-          const deca = mapSupabaseDecaToLocal(row);
-          return loadUserEmpresaHabitualForDeCA(
-            deca.cargadorId,
-            deca.cargadorNif,
-            deca.cargador,
-          );
-        },
-        resolveRecipient: (row) => {
-          const deca = mapSupabaseDecaToLocal(row);
-          return loadUserEmpresaHabitualForDeCA(
-            undefined,
-            deca.destinatarioNif,
-            deca.destinatario,
-          );
-        },
-        validate: (row, carrier, recipient) =>
-          validateDeCAForEmission(
-            mapSupabaseDecaToLocal(row),
-            carrier,
-            recipient,
-          ),
-        reserve: reserveUserDecaEmission,
-        isCurrent: (activeLease, userId) =>
-          mountedRef.current &&
-          emissionReservationGateRef.current.isCurrent(activeLease) &&
-          selectedIdRef.current === activeLease.decaId &&
-          sessionUserIdRef.current === userId,
-      });
-
-      if (result.kind === "stale" || !isCurrentOperation()) return;
-
-      if (result.kind === "reserved") {
-        integrateRemoteDeCA(result.row);
-        setEmissionAction("success");
-        setEmissionMessage(
-          "La reserva se realizó correctamente. El estado del documento ahora es EMITIENDO.",
+      },
+      resolveRecipient: (row) => {
+        const deca = mapSupabaseDecaToLocal(row);
+        return loadUserEmpresaHabitualForDeCA(
+          undefined,
+          deca.destinatarioNif,
+          deca.destinatario,
         );
-        handled = true;
-        return;
-      }
-
-      if (result.kind === "remote_state") {
-        integrateRemoteDeCA(result.row);
-        setEmissionAction(
-          result.row.estado === "BORRADOR" ? "error" : "success",
-        );
-        setEmissionMessage(
-          result.row.estado === "EMITIENDO"
-            ? "El estado remoto ya es EMITIENDO. No se creó otra reserva; continúa con Finalizar emisión."
-            : result.row.estado === "EMITIDO"
-              ? "El estado remoto confirma que el DeCA ya está EMITIDO."
-              : "El documento sigue en BORRADOR en remoto y no se reservó.",
-        );
-        handled = true;
-        return;
-      }
-
-      if (result.kind === "document_changed") {
-        integrateRemoteDeCA(result.row);
-        setEmissionAction("error");
-        setEmissionMessage(
-          "El documento cambió mientras se verificaba. Revisa los datos y vuelve a intentarlo; no se reservó.",
-        );
-        handled = true;
-        return;
-      }
-
-      if (result.kind === "remote_missing") {
-        setEmissionAction("error");
-        setEmissionMessage(
-          "No se encontró un DeCA activo en remoto. No se realizó una reserva.",
-        );
-        handled = true;
-        return;
-      }
-
-      if (result.kind === "carrier_missing") {
-        setEmissionAction("error");
-        setEmissionMessage(
-          "No se encontró un perfil de cargador. Selecciona o completa el cargador en Empresas habituales y vuelve a intentarlo. El DeCA sigue en borrador.",
-        );
-        handled = true;
-        return;
-      }
-
-      if (result.kind === "validation_failed") {
-        setEmissionAction("error");
-        setEmissionMessage(
-          `Completa o corrige estos datos antes de emitir: ${result.errors
-            .map((error) => error.label)
-            .join(", ")}. El DeCA sigue en borrador y no se reservó.`,
-        );
-        handled = true;
-        return;
-      }
-
-      if (result.kind === "preflight_error") {
-        setEmissionAction("error");
-        setEmissionMessage(
-          result.stage === "carrier"
-            ? "No se pudo verificar el cargador en Empresas habituales. No se reservó el DeCA."
-            : result.stage === "recipient"
-              ? "No se pudo verificar el destinatario. No se reservó el DeCA."
-              : result.stage === "remote"
-                ? "No se pudo comprobar el estado remoto del DeCA. No se hizo una reserva."
-                : "No se pudo verificar la sesión actual. No se reservó el DeCA.",
-        );
-        handled = true;
-        return;
-      }
-
-      if (result.kind === "reservation_reconciled") {
-        if (result.row) {
-          integrateRemoteDeCA(result.row);
-          setEmissionAction(
-            result.row.estado === "BORRADOR" ? "error" : "success",
-          );
-          setEmissionMessage(
-            result.row.estado === "BORRADOR"
-              ? "La consulta remota muestra el DeCA en BORRADOR; no se observó la reserva aplicada. No hubo reintento automático."
-              : result.row.estado === "EMITIENDO"
-                ? "La consulta remota confirma EMITIENDO. No se repitió la reserva; continúa con Finalizar emisión."
-                : "La consulta remota confirma que el DeCA está EMITIDO.",
-          );
-        } else {
-          setEmissionAction("error");
-          setEmissionMessage(
-            "La conciliación no encontró un DeCA activo. No se puede confirmar el resultado de la reserva.",
-          );
-        }
-        handled = true;
-        return;
-      }
-
-      setEmissionAction("error");
-      setEmissionMessage(
-        "No se pudo confirmar el resultado de la reserva. No se repitió automáticamente; antes de un nuevo intento se comprobará de nuevo el estado remoto.",
-      );
-      handled = true;
-    } catch (error) {
-      if (!isCurrentOperation()) return;
-      console.error("No se pudo preparar o reservar la emisión del DeCA.", error);
-      setEmissionAction("error");
-      setEmissionMessage(
-        "No se pudo completar la comprobación. El estado remoto debe verificarse antes de intentar de nuevo.",
-      );
-      handled = true;
-    } finally {
-      const released = emissionReservationGateRef.current.release(lease);
-      if (
-        released &&
-        !handled &&
+      },
+      validate: validateDeCAForEmission,
+      reserve: reserveUserDecaEmission,
+      getPdfLocation: getOfficialDeCAPdfLocation,
+      generatePdf: generateOfficialDeCAPdf,
+      calculateSha256: calculateBlobSha256,
+      uploadPdf: uploadOfficialDeCAPdf,
+      finalize: finalizeUserDecaEmission,
+      recordFailure: recordUserDecaEmissionFailure,
+      mapToLocal: mapSupabaseDecaToLocal,
+      isCurrent: (lease, userId) =>
         mountedRef.current &&
-        selectedIdRef.current === decaId &&
-        sessionUserIdRef.current === expectedUserId
-      ) {
-        setEmissionAction("idle");
-      }
+        emissionReservationGateRef.current.isCurrent(lease) &&
+        sessionUserIdRef.current === userId,
+    });
+
+    if (result.row) integrateRemoteDeCA(result.row);
+    if (!quiet && selectedIdRef.current === decaId) {
+      setEmissionAction(
+        result.status === "emitted"
+          ? "success"
+          : result.status === "pending"
+            ? "error"
+            : "error",
+      );
+      setEmissionMessage(result.message);
     }
+    return result;
   };
-  const finalizeSelectedDeCAEmission = async () => {
+
+  const handleEmitSelectedDeCA = async () => {
     if (
       !selectedDeCA ||
-      selectedDeCA.estado !== "EMITIENDO" ||
-      emissionAction === "finalizing"
-    )
+      (!isSelectedDeCADraft && selectedDeCA.estado !== "EMITIENDO") ||
+      bulkEmissionInProgressRef.current ||
+      emissionAction === "reserving"
+    ) {
       return;
-
-    const decaId = selectedDeCA.id;
-    setEmissionAction("finalizing");
-    setEmissionMessage("");
-    let reservation:
-      | { emissionRequestId: string; emittedAt: string }
-      | undefined;
-    let location:
-      | Awaited<ReturnType<typeof getOfficialDeCAPdfLocation>>
-      | undefined;
-    let pdfSha256: string | undefined;
-
-    const isConfirmedEmission = (row: DecaRow) =>
-      row.estado === "EMITIDO" &&
-      reservation !== undefined &&
-      location !== undefined &&
-      row.emission_request_id === reservation.emissionRequestId &&
-      row.emitted_at === reservation.emittedAt &&
-      row.pdf_path === location.path &&
-      row.pdf_public_url === location.publicUrl &&
-      typeof row.pdf_sha256 === "string" &&
-      /^[a-f0-9]{64}$/i.test(row.pdf_sha256) &&
-      (pdfSha256 === undefined || row.pdf_sha256 === pdfSha256) &&
-      row.pdf_version === 1;
-
-    try {
-      const remote = await getUserDecaById(decaId);
-      if (!remote) {
-        throw new Error(
-          "No se encontró un DeCA activo en la cuenta remota. No se ha finalizado la emisión.",
-        );
-      }
-      if (remote.estado !== "EMITIENDO") {
-        integrateRemoteDeCA(remote);
-        throw new Error(
-          `El estado remoto cambió a ${remote.estado}; no se intentó finalizar otra emisión.`,
-        );
-      }
-      if (!remote.emission_request_id || !remote.emission_started_at) {
-        throw new Error(
-          "La reserva remota no contiene los datos necesarios para finalizar la emisión.",
-        );
-      }
-      reservation = {
-        emissionRequestId: remote.emission_request_id,
-        emittedAt: remote.emission_started_at,
-      };
-
-      location = await getOfficialDeCAPdfLocation(
-        decaId,
-        reservation.emissionRequestId,
-      );
-      const refreshed = await getUserDecaById(decaId);
-      if (
-        !refreshed ||
-        refreshed.estado !== "EMITIENDO" ||
-        refreshed.emission_request_id !== reservation.emissionRequestId
-      ) {
-        throw new Error(
-          "El DeCA cambió durante la emisión; no se generó el PDF oficial.",
-        );
-      }
-      const officialDeCA = mapSupabaseDecaToLocal(refreshed);
-      const { cargador, destinatario } = await loadPdfCompanies(officialDeCA);
-      if (!cargador) {
-        throw new Error(
-          `No se encontró el perfil completo del cargador "${officialDeCA.cargador}" en Empresas habituales.`,
-        );
-      }
-      if (import.meta.env.DEV) {
-        console.debug("[DECA emission PDF trace] resolved data", {
-          decaId: officialDeCA.id,
-          cargador: officialDeCA.cargador,
-          cargadorId: officialDeCA.cargadorId,
-          cargadorNif: officialDeCA.cargadorNif,
-          cargadorCompleto: cargador,
-          empresasDachser: companies.filter((company) =>
-            normalizeRecipientText(company.nombre).includes("dachser"),
-          ),
-          destinatarioCompleto: destinatario,
-          generateOfficialDeCAPdfArgs: [
-            officialDeCA,
-            location.publicUrl,
-            {
-              emittedAt: reservation.emittedAt,
-              documentoId: `DECA-${refreshed.id}`,
-              cargadorNif: refreshed.cargador_nif,
-              destinatarioNif: refreshed.destinatario_nif,
-            },
-            cargador,
-            destinatario,
-          ],
-        });
-      }
-      const officialPdf = await generateOfficialDeCAPdf(
-        officialDeCA,
-        location.publicUrl,
-        {
-          emittedAt: reservation.emittedAt,
-          documentoId: `DECA-${refreshed.id}`,
-          cargadorNif: refreshed.cargador_nif,
-          destinatarioNif: refreshed.destinatario_nif,
-        },
-        cargador,
-        destinatario,
-      );
-      pdfSha256 = await calculateBlobSha256(officialPdf.blob);
-      const uploadResult = await uploadOfficialDeCAPdf(
-        location,
-        officialPdf.blob,
-      );
-      if (uploadResult.alreadyExists) {
-        pdfSha256 = uploadResult.storedSha256;
-      }
-
-      const finalized = await finalizeUserDecaEmission({
-        decaId,
-        emissionRequestId: reservation.emissionRequestId,
-        emittedAt: reservation.emittedAt,
-        location,
-        pdfSha256,
-      });
-      if (finalized) {
-        integrateRemoteDeCA(finalized);
-        setEmissionRetryIds((current) => {
-          const next = new Set(current);
-          next.delete(decaId);
-          return next;
-        });
-        setEmissionAction("success");
-        setEmissionMessage("El PDF oficial se ha emitido correctamente.");
-        return;
-      }
-
-      throw new Error(
-        "La reserva ya no coincide con la fila remota. Se consultó el estado actual y no se confirmó esta emisión.",
-      );
-    } catch (error) {
-      console.error("No se pudo finalizar la emisión del DeCA.", error);
-      const errorMessage =
-        error instanceof Error ? error.message : String(error);
-      let reconciliationMessage: string;
-
-      try {
-        const current = await getUserDecaById(decaId);
-        if (!current) {
-          reconciliationMessage =
-            "No se encontró un DeCA activo en remoto; puede haber sido eliminado.";
-          setEmissionRetryIds((retryIds) => {
-            const next = new Set(retryIds);
-            next.delete(decaId);
-            return next;
-          });
-        } else {
-          integrateRemoteDeCA(current);
-          if (
-            current.estado === "EMITIDO" &&
-            !reservation &&
-            current.emission_request_id &&
-            current.emission_started_at
-          ) {
-            reservation = {
-              emissionRequestId: current.emission_request_id,
-              emittedAt: current.emission_started_at,
-            };
-          }
-          if (
-            reservation &&
-            current.emission_request_id === reservation.emissionRequestId &&
-            !location
-          ) {
-            location = await getOfficialDeCAPdfLocation(
-              decaId,
-              reservation.emissionRequestId,
-            );
-          }
-
-          if (isConfirmedEmission(current)) {
-            setEmissionRetryIds((retryIds) => {
-              const next = new Set(retryIds);
-              next.delete(decaId);
-              return next;
-            });
-            setEmissionAction("success");
-            setEmissionMessage(
-              "La emisión se confirmó al consultar el estado remoto.",
-            );
-            return;
-          }
-
-          if (current.estado === "EMITIENDO") {
-            reconciliationMessage =
-              "El DeCA continúa en EMITIENDO; puedes reintentar la emisión.";
-            setEmissionRetryIds((retryIds) => new Set(retryIds).add(decaId));
-          } else {
-            reconciliationMessage = `El estado remoto es ${current.estado}; no se puede reintentar la finalización.`;
-            setEmissionRetryIds((retryIds) => {
-              const next = new Set(retryIds);
-              next.delete(decaId);
-              return next;
-            });
-          }
-        }
-      } catch (reconcileError) {
-        console.error(
-          "No se pudo reconciliar el resultado de la finalización remota.",
-          reconcileError,
-        );
-        reconciliationMessage = `No se pudo consultar el estado remoto: ${reconcileError instanceof Error ? reconcileError.message : String(reconcileError)}`;
-        setEmissionRetryIds((retryIds) => new Set(retryIds).add(decaId));
-      }
-      setEmissionAction("error");
-      setEmissionMessage(
-        `No se pudo finalizar la emisión: ${errorMessage} ${reconciliationMessage}`,
-      );
     }
+    const deca = selectedDeCA;
+    if (
+      !window.confirm(
+        deca.estado === "EMITIENDO"
+          ? "¿Reanudar la emisión pendiente? Se comprobará primero el estado remoto para evitar duplicados."
+          : "¿Emitir este DeCA ahora? Se reservará, generará y subirá el PDF oficial en una sola acción.",
+      )
+    ) {
+      return;
+    }
+    setEmissionAction("reserving");
+    setEmissionMessage("");
+    await processDeCAEmission(deca.id);
   };
+
+  useEffect(() => {
+    if (remoteLoading || remoteError) return;
+    const pending = decas.filter(
+      (deca) =>
+        deca.estado === "EMITIENDO" &&
+        !recoveredEmissionIdsRef.current.has(deca.id),
+    );
+    for (const deca of pending) {
+      recoveredEmissionIdsRef.current.add(deca.id);
+    }
+    void runDeCAEmissionBatch(
+      pending.map((deca) => deca.id),
+      (id) => processDeCAEmission(id, true),
+    );
+  }, [decas, remoteLoading, remoteError]);
 
   const persistPdfMetadata = (
     decaId: string,
@@ -3853,6 +3526,18 @@ const DeCASection: React.FC<DeCASectionProps> = ({
       next.cargadorId = "";
       next.cargadorNif = "";
     }
+    if (field === "transportista") {
+      next.transportistaId = "";
+      next.transportistaNif = "";
+      next.transportistaDireccion = "";
+      next.transportistaCiudad = "";
+      next.transportistaCodigoPostal = "";
+      next.transportistaProvincia = "";
+      next.transportistaPais = "";
+      next.transportistaTelefono = "";
+      next.transportistaEmail = "";
+      next.transportistaNotas = "";
+    }
     if (field === "destinatario") next.destinatarioNif = "";
     manuallyEditedFieldsRef.current.add(field);
     formRef.current = next;
@@ -3957,6 +3642,7 @@ const DeCASection: React.FC<DeCASectionProps> = ({
     const next: DeCAForm = {
       ...formRef.current,
       transportista: item.nombre,
+      transportistaId: item.id,
       transportistaNif: item.nif,
       transportistaDireccion: item.direccion,
       transportistaCiudad: item.ciudad,
@@ -4610,6 +4296,8 @@ const DeCASection: React.FC<DeCASectionProps> = ({
                 savedForm.destinatarioCodigoPostal?.trim() || null,
               destinatario_pais: savedForm.destinatarioPais?.trim() || null,
               transportista: savedForm.transportista.trim() || null,
+              transportista_habitual_id:
+                savedForm.transportistaId?.trim() || null,
               transportista_nif: savedForm.transportistaNif?.trim() || null,
               transportista_direccion:
                 savedForm.transportistaDireccion?.trim() || null,
@@ -4793,6 +4481,70 @@ const DeCASection: React.FC<DeCASectionProps> = ({
       .filter(
         (deca): deca is DeCA => Boolean(deca) && deca.estado !== "EMITIENDO",
       );
+  };
+
+  const getSelectedDrafts = (): DeCA[] =>
+    getValidSelection().filter(
+      (deca) => deca.estado === "borrador" || deca.estado === "BORRADOR",
+    );
+
+  const handleBulkEmission = async () => {
+    if (bulkEmissionInProgressRef.current) return;
+    const drafts = getSelectedDrafts();
+    if (drafts.length === 0) {
+      setBulkEmissionMessage(
+        "Selecciona uno o varios DeCAs en estado BORRADOR para emitir.",
+      );
+      return;
+    }
+    if (
+      !window.confirm(
+        `¿Emitir ${drafts.length} DeCA${drafts.length === 1 ? "" : "s"}? Cada documento se procesará por separado; los ya emitidos no se volverán a emitir.`,
+      )
+    ) {
+      return;
+    }
+
+    bulkEmissionInProgressRef.current = true;
+    setBulkEmissionBusy(true);
+    setBulkEmissionMessage("");
+    try {
+      const results = await runDeCAEmissionBatch(
+        drafts.map((deca) => deca.id),
+        (id) => processDeCAEmission(id, true),
+      );
+      const emittedIds = new Set(
+        results
+          .filter((result) => result.outcome.status === "emitted")
+          .map((result) => result.id),
+      );
+      setSelectedDecaIds((current) => {
+        const next = new Set(current);
+        emittedIds.forEach((id) => next.delete(id));
+        return next;
+      });
+
+      const emittedCount = results.filter(
+        (result) => result.outcome.status === "emitted",
+      ).length;
+      const failed = results.filter(
+        (result) => result.outcome.status === "failed",
+      );
+      const pending = results.filter(
+        (result) => result.outcome.status === "pending",
+      );
+      const details = results.flatMap((result) =>
+        result.outcome.status === "emitted"
+          ? []
+          : [`${result.id}: ${result.outcome.message}`],
+      );
+      setBulkEmissionMessage(
+        `${emittedCount} emitido(s), ${failed.length} fallido(s), ${pending.length} pendiente(s).${details.length ? `\n${details.join("\n")}` : ""}`,
+      );
+    } finally {
+      bulkEmissionInProgressRef.current = false;
+      setBulkEmissionBusy(false);
+    }
   };
 
   const handleToggleDecaSelection = (id: string, checked: boolean) => {
@@ -5023,6 +4775,7 @@ const DeCASection: React.FC<DeCASectionProps> = ({
       cargadorId: selectedDeCA.cargadorId ?? "",
       cargadorNif: selectedDeCA.cargadorNif ?? "",
       transportista: selectedDeCA.transportista ?? "",
+      transportistaId: selectedDeCA.transportistaId ?? "",
       transportistaNif: selectedDeCA.transportistaNif ?? "",
       transportistaDireccion: selectedDeCA.transportistaDireccion ?? "",
       transportistaCiudad: selectedDeCA.transportistaCiudad ?? "",
@@ -5069,6 +4822,7 @@ const DeCASection: React.FC<DeCASectionProps> = ({
     event.target.value = "";
     setDecaCsvImportMessage("");
     setDecaCsvReadError("");
+    setDecaCsvIdentityChoices({});
     if (!file) return;
 
     try {
@@ -5090,10 +4844,24 @@ const DeCASection: React.FC<DeCASectionProps> = ({
     URL.revokeObjectURL(url);
   };
 
-  const validCsvDecas =
+  const parsedCsvDecas =
     decaCsvPreview?.rows.flatMap((row) =>
       row.deca && !row.reason ? [row.deca] : [],
     ) ?? [];
+  const decaCsvIdentityGroups = decaCsvPreview
+    ? resolveDeCACsvIdentityGroups(
+        decaCsvPreview,
+        companies,
+        transportistas,
+        decaCsvIdentityChoices,
+      )
+    : [];
+  const validCsvDecas = decaCsvPreview
+    ? resolveDeCACsvRows(decaCsvPreview, decaCsvIdentityGroups)
+    : [];
+  const unresolvedCsvIdentityGroups = decaCsvIdentityGroups.filter(
+    (group) => group.status !== "resolved",
+  );
   const invalidCsvRows =
     decaCsvPreview?.rows.filter((row) => Boolean(row.reason)) ?? [];
 
@@ -5168,7 +4936,12 @@ const DeCASection: React.FC<DeCASectionProps> = ({
   );
 
   const selectBulkLoaderCompany = (company: EmpresaHabitual) => {
-    setBulkCommon((current) => ({ ...current, cargador: company.nombre }));
+    setBulkCommon((current) => ({
+      ...current,
+      cargador: company.nombre,
+      cargadorId: company.id,
+      cargadorNif: company.nif,
+    }));
     setBulkOpenSuggestion(null);
   };
 
@@ -5205,6 +4978,7 @@ const DeCASection: React.FC<DeCASectionProps> = ({
     setBulkCommon((current) => ({
       ...current,
       transportista: item.nombre,
+      transportistaId: item.id,
       transportistaNif: item.nif,
       transportistaDireccion: item.direccion,
       transportistaCiudad: item.ciudad,
@@ -5227,8 +5001,11 @@ const DeCASection: React.FC<DeCASectionProps> = ({
       setBulkCommon({
         fecha: getToday(),
         cargador: "",
+        cargadorId: "",
+        cargadorNif: "",
         matriculaVehiculo: "",
         transportista: defaultTransportista?.nombre ?? "",
+        transportistaId: defaultTransportista?.id ?? "",
         transportistaNif: defaultTransportista?.nif ?? "",
         transportistaDireccion: defaultTransportista?.direccion ?? "",
         transportistaCiudad: defaultTransportista?.ciudad ?? "",
@@ -5296,8 +5073,11 @@ const DeCASection: React.FC<DeCASectionProps> = ({
             `${Date.now()}-${index}-${Math.random().toString(36).slice(2)}`,
           fecha: bulkCommon.fecha.trim(),
           cargador: bulkCommon.cargador.trim(),
+          cargadorId: bulkCommon.cargadorId,
+          cargadorNif: bulkCommon.cargadorNif,
           matriculaVehiculo: normalizePlate(bulkCommon.matriculaVehiculo),
           transportista: bulkCommon.transportista.trim(),
+          transportistaId: bulkCommon.transportistaId,
           transportistaNif: bulkCommon.transportistaNif,
           transportistaDireccion: bulkCommon.transportistaDireccion,
           transportistaCiudad: bulkCommon.transportistaCiudad,
@@ -5417,7 +5197,8 @@ const DeCASection: React.FC<DeCASectionProps> = ({
     if (
       !decaCsvPreview ||
       decaCsvPreview.headerError ||
-      validCsvDecas.length === 0 ||
+      parsedCsvDecas.length === 0 ||
+      unresolvedCsvIdentityGroups.length > 0 ||
       decaCsvImportInProgressRef.current
     ) {
       return;
@@ -5437,11 +5218,14 @@ const DeCASection: React.FC<DeCASectionProps> = ({
         return;
       }
 
-      const validRows = decaCsvPreview.rows.flatMap((row) =>
-        row.deca && !row.reason
-          ? [{ rowNumber: row.rowNumber, deca: row.deca }]
-          : [],
+      const resolvedById = new Map(
+        validCsvDecas.map((deca) => [deca.id, deca]),
       );
+      const validRows = decaCsvPreview.rows.flatMap((row) => {
+        if (!row.deca || row.reason) return [];
+        const deca = resolvedById.get(row.deca.id);
+        return deca ? [{ rowNumber: row.rowNumber, deca }] : [];
+      });
       const insertedDecas: DeCA[] = [];
       const failedRows: { rowNumber: number; message: string }[] = [];
 
@@ -5896,6 +5680,8 @@ const DeCASection: React.FC<DeCASectionProps> = ({
                         setBulkCommon((current) => ({
                           ...current,
                           cargador: event.target.value,
+                          cargadorId: "",
+                          cargadorNif: "",
                         }));
                         setBulkOpenSuggestion("loader");
                       }}
@@ -5978,6 +5764,7 @@ const DeCASection: React.FC<DeCASectionProps> = ({
                         setBulkCommon((current) => ({
                           ...current,
                           transportista: event.target.value,
+                          transportistaId: "",
                           transportistaNif: "",
                           transportistaDireccion: "",
                           transportistaCiudad: "",
@@ -6533,6 +6320,150 @@ const DeCASection: React.FC<DeCASectionProps> = ({
                         {decaCsvPreview.headerError}
                       </p>
                     )}
+                    {decaCsvIdentityGroups.length > 0 && (
+                      <section
+                        aria-label="Resolución de fichas de cargadores y transportistas"
+                        className="space-y-3 rounded-lg border border-slate-200 bg-slate-50 p-3"
+                      >
+                        <div>
+                          <h3 className="text-sm font-bold text-slate-800">
+                            Fichas de cargadores y transportistas
+                          </h3>
+                          <p className="mt-1 text-xs text-slate-600">
+                            Cada selección se aplica a todas las filas del
+                            grupo. Solo se vincula automáticamente una ficha
+                            completa y coincidente de forma única.
+                          </p>
+                        </div>
+                        {decaCsvIdentityGroups.map((group) => {
+                          const label =
+                            group.role === "cargador"
+                              ? "Cargador"
+                              : "Transportista";
+                          const resolvedProfile = group.profile;
+                          const statusMessage =
+                            group.status === "resolved"
+                              ? "Ficha resuelta"
+                              : group.status === "ambiguous"
+                                ? "Hay varias fichas coincidentes. Elige una."
+                                : group.status === "contradictory"
+                                  ? "El ID, el NIF y el nombre apuntan a fichas distintas o incompatibles. Corrige el CSV o la ficha."
+                                  : group.status === "incomplete"
+                                    ? "La ficha coincidente no tiene todos los datos de identificación necesarios."
+                                    : group.status === "needs_selection"
+                                      ? "Selecciona la ficha que debe usarse para estas filas."
+                                      : "No se encontró una ficha coincidente. Crea la ficha guardada o corrige la identidad del CSV.";
+                          return (
+                            <div
+                              key={group.key}
+                              className="space-y-2 rounded-md border border-slate-200 bg-white p-3"
+                            >
+                              <div className="flex flex-wrap items-start justify-between gap-2">
+                                <div>
+                                  <p className="text-sm font-semibold text-slate-800">
+                                    {label}: {group.name || "sin nombre"}{" "}
+                                    <span className="font-normal text-slate-500">
+                                      · filas {group.rowNumbers.join(", ")}
+                                    </span>
+                                  </p>
+                                  {(group.profileId || group.nif) && (
+                                    <p className="mt-1 text-xs text-slate-500">
+                                      {group.profileId
+                                        ? `ID CSV: ${group.profileId}`
+                                        : ""}
+                                      {group.profileId && group.nif ? " · " : ""}
+                                      {group.nif ? `NIF CSV: ${group.nif}` : ""}
+                                    </p>
+                                  )}
+                                </div>
+                                {group.status === "resolved" &&
+                                  resolvedProfile && (
+                                    <span className="text-xs font-bold text-emerald-700">
+                                      {resolvedProfile.nombre} · NIF{" "}
+                                      {resolvedProfile.nif}
+                                    </span>
+                                  )}
+                              </div>
+                              {group.status !== "resolved" && (
+                                <>
+                                  <p
+                                    role={
+                                      group.status === "contradictory"
+                                        ? "alert"
+                                        : "status"
+                                    }
+                                    className={`text-xs ${
+                                      group.status === "contradictory"
+                                        ? "text-red-700"
+                                        : "text-amber-800"
+                                    }`}
+                                  >
+                                    {statusMessage}
+                                  </p>
+                                  {group.selectableCandidates.length > 0 && (
+                                    <label className="block">
+                                      <span className="sr-only">
+                                        Elegir ficha de {label.toLocaleLowerCase(
+                                          "es-ES",
+                                        )}
+                                      </span>
+                                      <select
+                                        value={
+                                          decaCsvIdentityChoices[group.key] ?? ""
+                                        }
+                                        onChange={(event) =>
+                                          setDecaCsvIdentityChoices(
+                                            (current) => ({
+                                              ...current,
+                                              [group.key]: event.target.value,
+                                            }),
+                                          )
+                                        }
+                                        className="min-h-10 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm"
+                                      >
+                                        <option value="">
+                                          {group.status === "ambiguous"
+                                            ? "Selecciona una ficha"
+                                            : "Selecciona la ficha"}
+                                        </option>
+                                        {group.selectableCandidates.map(
+                                          (candidate) => (
+                                            <option
+                                              key={candidate.id}
+                                              value={candidate.id}
+                                            >
+                                              {candidate.nombre} · NIF{" "}
+                                              {candidate.nif} ·{" "}
+                                              {candidate.direccion},{" "}
+                                              {candidate.ciudad}
+                                            </option>
+                                          ),
+                                        )}
+                                      </select>
+                                    </label>
+                                  )}
+                                  {group.status !== "contradictory" && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        group.role === "cargador"
+                                          ? openCompanyManager("create")
+                                          : openTransportistaManager()
+                                      }
+                                      className="min-h-9 rounded-md border border-slate-300 px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50"
+                                    >
+                                      {group.role === "cargador"
+                                        ? "Abrir fichas de cargadores"
+                                        : "Abrir fichas de transportistas"}
+                                    </button>
+                                  )}
+                                </>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </section>
+                    )}
                     {validCsvDecas.length > 0 && (
                       <div className="overflow-x-auto">
                         <p className="mb-1 text-sm font-bold text-slate-800">
@@ -6618,7 +6549,8 @@ const DeCASection: React.FC<DeCASectionProps> = ({
                       decaCsvImporting ||
                       !decaCsvPreview ||
                       Boolean(decaCsvPreview.headerError) ||
-                      validCsvDecas.length === 0
+                      validCsvDecas.length === 0 ||
+                      unresolvedCsvIdentityGroups.length > 0
                     }
                     className="min-h-10 rounded-lg bg-blue-700 px-3 py-2 text-sm font-bold text-white disabled:opacity-50"
                   >
@@ -6686,6 +6618,18 @@ const DeCASection: React.FC<DeCASectionProps> = ({
                   {getValidSelection().length} seleccionado(s)
                 </span>
               </div>
+              {getSelectedDrafts().length > 0 && (
+                <button
+                  type="button"
+                  disabled={bulkDeleting || bulkEmissionBusy}
+                  onClick={handleBulkEmission}
+                  className="inline-flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2 text-sm font-bold text-emerald-800 hover:bg-emerald-100 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {bulkEmissionBusy
+                    ? "Emitiendo seleccionados..."
+                    : `Emitir borradores (${getSelectedDrafts().length})`}
+                </button>
+              )}
               {getValidSelection().length > 0 && (
                 <button
                   type="button"
@@ -6697,6 +6641,14 @@ const DeCASection: React.FC<DeCASectionProps> = ({
                 </button>
               )}
             </div>
+            {bulkEmissionMessage && (
+              <p
+                role="status"
+                className="mt-3 whitespace-pre-wrap text-sm text-slate-700"
+              >
+                {bulkEmissionMessage}
+              </p>
+            )}
             {bulkSummary && (
               <div className="mt-3 space-y-1 text-sm">
                 <div className="flex justify-between text-slate-700">
@@ -7693,6 +7645,15 @@ const DeCASection: React.FC<DeCASectionProps> = ({
                   </dd>
                 </div>
               </dl>
+              {selectedDeCA.emissionError &&
+                selectedDeCA.estado !== "EMITIDO" && (
+                  <p
+                    role="alert"
+                    className="mt-4 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900"
+                  >
+                    Último intento de emisión: {selectedDeCA.emissionError}
+                  </p>
+                )}
               <section
                 aria-labelledby="deca-document-title"
                 className="mt-6 border-y border-slate-200 py-5"
@@ -7707,27 +7668,29 @@ const DeCASection: React.FC<DeCASectionProps> = ({
                   {isSelectedDeCADraft && (
                     <button
                       type="button"
-                      onClick={reserveSelectedDeCAEmission}
-                      disabled={emissionAction === "reserving"}
+                      onClick={handleEmitSelectedDeCA}
+                      disabled={
+                        emissionAction === "reserving" || bulkEmissionBusy
+                      }
                       className="inline-flex min-h-11 items-center gap-2 rounded-lg bg-emerald-700 px-4 py-2.5 text-sm font-bold text-white transition hover:bg-emerald-800 disabled:cursor-wait disabled:opacity-60"
                     >
                       {emissionAction === "reserving"
-                        ? "Reservando emisión..."
+                        ? "Emitiendo DeCA..."
                         : "Emitir DeCA"}
                     </button>
                   )}
                   {selectedDeCA.estado === "EMITIENDO" && (
                     <button
                       type="button"
-                      onClick={finalizeSelectedDeCAEmission}
-                      disabled={emissionAction === "finalizing"}
+                      onClick={handleEmitSelectedDeCA}
+                      disabled={
+                        emissionAction === "reserving" || bulkEmissionBusy
+                      }
                       className="inline-flex min-h-11 items-center gap-2 rounded-lg bg-emerald-700 px-4 py-2.5 text-sm font-bold text-white transition hover:bg-emerald-800 disabled:cursor-wait disabled:opacity-60"
                     >
-                      {emissionAction === "finalizing"
-                        ? "Finalizando emisión..."
-                        : emissionRetryIds.has(selectedDeCA.id)
-                          ? "Reintentar emisión"
-                          : "Finalizar emisión"}
+                      {emissionAction === "reserving"
+                        ? "Recuperando emisión..."
+                        : "Reanudar emisión"}
                     </button>
                   )}
                   {selectedDeCA.estado === "EMITIDO" &&
