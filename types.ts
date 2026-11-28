@@ -106,6 +106,8 @@ export interface DeCA {
   destinatarioNif?: string;
   destinatarioCodigoPostal?: string;
   destinatarioPais?: string;
+  destinatarioTelefono?: string;
+  tipoParada?: "entrega" | "recogida";
   direccionDestino: string;
   ciudadDestino: string;
   mercancia: string;

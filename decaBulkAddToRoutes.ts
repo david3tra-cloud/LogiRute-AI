@@ -1,4 +1,14 @@
-import type { AddDeCAToRoutesResult, DeCA } from "./types";
+import { DeliveryType, type AddDeCAToRoutesResult, type DeCA } from "./types";
+
+export const mapDeCAToRouteStopFields = (
+  deca: Pick<DeCA, "destinatarioTelefono" | "tipoParada">,
+): { phone: string | undefined; type: DeliveryType } => ({
+  phone: (deca.destinatarioTelefono ?? "").replace(/\s+/g, " ").trim() || undefined,
+  type:
+    deca.tipoParada === "recogida"
+      ? DeliveryType.PICKUP
+      : DeliveryType.DELIVERY,
+});
 
 export type DeCABulkRouteAddItemResult =
   | AddDeCAToRoutesResult

@@ -2,10 +2,12 @@ import { describe, expect, it, vi } from "vitest";
 import {
   DeCABulkRouteAddGate,
   getDeCAIdsToRetry,
+  mapDeCAToRouteStopFields,
   runDeCABulkAddToRoutes,
   selectEligibleDeCAsForRoutes,
 } from "../decaBulkAddToRoutes";
-import type { DeCA } from "../types";
+import { previewDecasCsv } from "../decaCsvService";
+import { DeliveryType, type DeCA } from "../types";
 
 const makeDeCA = (id: string, estado: DeCA["estado"] = "EMITIDO"): DeCA => ({
   id,
@@ -182,5 +184,35 @@ describe("bulk DeCA route addition", () => {
     finishFirst?.({ status: "added", coordinatesAvailable: true });
     await run;
     expect(calls).toEqual(["first", "second"]);
+  });
+
+  it("maps DeCA recipient phone and pickup/delivery stop type to Route stops", () => {
+    const csv = [
+      "fecha;cargador;destinatario;ciudad_destino;mercancia;destinatario_telefono;tipo",
+      "2026-11-28;Cargador;Cliente Recogida;Valencia;Palets;600555444;recogida",
+      "2026-11-28;Cargador;Cliente Entrega;Madrid;Cajas;  ;entrega",
+      "2026-11-28;Cargador;Cliente Defecto;Sevilla;Bidones;;",
+    ].join("\r\n");
+
+    const preview = previewDecasCsv(csv);
+    expect(preview.headerError).toBeUndefined();
+    expect(preview.rows).toHaveLength(3);
+
+    const pickupDeca = preview.rows[0].deca!;
+    const deliveryDeca = preview.rows[1].deca!;
+    const defaultDeca = preview.rows[2].deca!;
+
+    expect(mapDeCAToRouteStopFields(pickupDeca)).toEqual({
+      phone: "600555444",
+      type: DeliveryType.PICKUP,
+    });
+    expect(mapDeCAToRouteStopFields(deliveryDeca)).toEqual({
+      phone: undefined,
+      type: DeliveryType.DELIVERY,
+    });
+    expect(mapDeCAToRouteStopFields(defaultDeca)).toEqual({
+      phone: undefined,
+      type: DeliveryType.DELIVERY,
+    });
   });
 });

@@ -237,6 +237,8 @@ type DeCAForm = Pick<
   | "destinatarioNif"
   | "destinatarioCodigoPostal"
   | "destinatarioPais"
+  | "destinatarioTelefono"
+  | "tipoParada"
   | "direccionDestino"
   | "ciudadDestino"
   | "numeroBultos"
@@ -289,6 +291,8 @@ type BulkDeCALine = {
   destinatarioNif: string;
   destinatarioCodigoPostal: string;
   destinatarioPais: string;
+  destinatarioTelefono: string;
+  tipoParada: string;
   direccionDestino: string;
   ciudadDestino: string;
   mercancia: string;
@@ -1348,6 +1352,8 @@ const createEmptyForm = (defaultCarrier?: TransportistaHabitual): DeCAForm => ({
   cargadorNif: "",
   destinatarioCodigoPostal: "",
   destinatarioPais: "",
+  destinatarioTelefono: "",
+  tipoParada: undefined,
   transportista: defaultCarrier?.nombre ?? "",
   transportistaId: defaultCarrier?.id ?? "",
   transportistaNif: defaultCarrier?.nif ?? "",
@@ -1652,6 +1658,8 @@ const DeCASection: React.FC<DeCASectionProps> = ({
       destinatarioNif: "",
       destinatarioCodigoPostal: "",
       destinatarioPais: "",
+      destinatarioTelefono: "",
+      tipoParada: "",
       direccionDestino: "",
       ciudadDestino: "",
       mercancia: "",
@@ -4454,7 +4462,8 @@ const DeCASection: React.FC<DeCASectionProps> = ({
       field === "direccionDestino" ||
       field === "ciudadDestino" ||
       field === "destinatarioCodigoPostal" ||
-      field === "destinatarioPais"
+      field === "destinatarioPais" ||
+      field === "destinatarioTelefono"
     )
       setDestinationLoadedNotice(false);
     if (field === "cargador") setLoaderLoadedNotice(false);
@@ -4500,12 +4509,16 @@ const DeCASection: React.FC<DeCASectionProps> = ({
       destinatarioPais: manuallyEditedFieldsRef.current.has("destinatarioPais")
         ? formRef.current.destinatarioPais
         : company.pais,
+      destinatarioTelefono: manuallyEditedFieldsRef.current.has("destinatarioTelefono")
+        ? formRef.current.destinatarioTelefono
+        : company.telefono,
       direccionDestino: company.direccion,
       ciudadDestino: company.ciudad,
     };
     editedFieldsRef.current.add("destinatario");
     editedFieldsRef.current.add("destinatarioCodigoPostal");
     editedFieldsRef.current.add("destinatarioPais");
+    editedFieldsRef.current.add("destinatarioTelefono");
     editedFieldsRef.current.add("direccionDestino");
     editedFieldsRef.current.add("ciudadDestino");
     formRef.current = next;
@@ -5239,6 +5252,8 @@ const DeCASection: React.FC<DeCASectionProps> = ({
               destinatario_codigo_postal:
                 savedForm.destinatarioCodigoPostal?.trim() || null,
               destinatario_pais: savedForm.destinatarioPais?.trim() || null,
+              destinatario_telefono: savedForm.destinatarioTelefono?.trim() || null,
+              tipo_parada: savedForm.tipoParada || null,
               ...transportistaUpdateFields(
                 transportistaFieldsFromDeCA(savedForm),
                 (savedForm.transportistaId ?? "") !==
@@ -5778,6 +5793,8 @@ const DeCASection: React.FC<DeCASectionProps> = ({
       destinatarioCodigoPostal:
         selectedDeCA.destinatarioCodigoPostal ?? "",
       destinatarioPais: selectedDeCA.destinatarioPais ?? "",
+      destinatarioTelefono: selectedDeCA.destinatarioTelefono ?? "",
+      tipoParada: selectedDeCA.tipoParada,
       direccionDestino: selectedDeCA.direccionDestino ?? "",
       ciudadDestino: selectedDeCA.ciudadDestino ?? "",
       mercancia: selectedDeCA.mercancia ?? "",
@@ -5991,6 +6008,7 @@ const DeCASection: React.FC<DeCASectionProps> = ({
                 manuallyEditedBulkRecipientCountriesRef.current.has(lineId)
                   ? line.destinatarioPais
                   : company.pais,
+              destinatarioTelefono: line.destinatarioTelefono || company.telefono,
               direccionDestino: company.direccion,
               ciudadDestino: company.ciudad,
             }
@@ -6073,6 +6091,8 @@ const DeCASection: React.FC<DeCASectionProps> = ({
           destinatarioNif: "",
           destinatarioCodigoPostal: "",
           destinatarioPais: "",
+          destinatarioTelefono: "",
+          tipoParada: "",
           direccionDestino: "",
           ciudadDestino: "",
           mercancia: "",
@@ -6131,6 +6151,8 @@ const DeCASection: React.FC<DeCASectionProps> = ({
           destinatarioNif: line.destinatarioNif.trim() || undefined,
           destinatarioCodigoPostal: line.destinatarioCodigoPostal.trim() || undefined,
           destinatarioPais: line.destinatarioPais.trim() || undefined,
+          destinatarioTelefono: line.destinatarioTelefono.trim() || undefined,
+          tipoParada: (line.tipoParada.trim() as "entrega" | "recogida") || undefined,
           direccionDestino: line.direccionDestino,
           ciudadDestino: line.ciudadDestino.trim(),
           mercancia: line.mercancia.trim(),
@@ -7117,6 +7139,47 @@ const DeCASection: React.FC<DeCASectionProps> = ({
                         <div className="min-w-0">
                           <label
                             className={labelClass}
+                            htmlFor={`bulk-deca-${line.id}-phone`}
+                          >
+                            Teléfono del destinatario (opcional)
+                          </label>
+                          <input
+                            id={`bulk-deca-${line.id}-phone`}
+                            type="tel"
+                            className={inputClass}
+                            value={line.destinatarioTelefono}
+                            onChange={(event) =>
+                              updateLine({ destinatarioTelefono: event.target.value })
+                            }
+                          />
+                        </div>
+                        <div className="min-w-0">
+                          <label
+                            className={labelClass}
+                            htmlFor={`bulk-deca-${line.id}-stop-type`}
+                          >
+                            Tipo de parada
+                          </label>
+                          <select
+                            id={`bulk-deca-${line.id}-stop-type`}
+                            className={inputClass}
+                            value={line.tipoParada || "entrega"}
+                            onChange={(event) =>
+                              updateLine({
+                                tipoParada:
+                                  event.target.value === "recogida"
+                                    ? "recogida"
+                                    : "entrega",
+                              })
+                            }
+                          >
+                            <option value="entrega">Entrega</option>
+                            <option value="recogida">Recogida</option>
+                          </select>
+                        </div>
+                        <div className="min-w-0">
+                          <label
+                            className={labelClass}
                             htmlFor={`bulk-deca-${line.id}-goods`}
                           >
                             Mercancía
@@ -7262,6 +7325,8 @@ const DeCASection: React.FC<DeCASectionProps> = ({
                           destinatarioNif: "",
                           destinatarioCodigoPostal: "",
                           destinatarioPais: "",
+                          destinatarioTelefono: "",
+                          tipoParada: "",
                           direccionDestino: "",
                           ciudadDestino: "",
                           mercancia: "",
@@ -7327,7 +7392,7 @@ const DeCASection: React.FC<DeCASectionProps> = ({
                     son opcionales.
                     Opcionalmente puedes incluir direccion_destino,
                     destinatario_codigo_postal, destinatario_pais,
-                    destinatario_nif,
+                    destinatario_telefono, tipo,
                     transportista, matricula y referencia_albaran. Las filas
                     importadas se crearán como borradores.
                   </p>
@@ -8272,6 +8337,47 @@ const DeCASection: React.FC<DeCASectionProps> = ({
                       updateField("destinatarioPais", event.target.value)
                     }
                   />
+                </div>
+                <div>
+                  <label
+                    className={labelClass}
+                    htmlFor="deca-destinatario-telefono"
+                  >
+                    Teléfono del destinatario (opcional)
+                  </label>
+                  <input
+                    id="deca-destinatario-telefono"
+                    type="tel"
+                    className={inputClass}
+                    value={form.destinatarioTelefono ?? ""}
+                    onChange={(event) =>
+                      updateField("destinatarioTelefono", event.target.value)
+                    }
+                  />
+                </div>
+                <div>
+                  <label
+                    className={labelClass}
+                    htmlFor="deca-tipo-parada"
+                  >
+                    Tipo de parada
+                  </label>
+                  <select
+                    id="deca-tipo-parada"
+                    className={inputClass}
+                    value={form.tipoParada ?? "entrega"}
+                    onChange={(event) =>
+                      updateField(
+                        "tipoParada",
+                        event.target.value === "recogida"
+                          ? "recogida"
+                          : "entrega",
+                      )
+                    }
+                  >
+                    <option value="entrega">Entrega</option>
+                    <option value="recogida">Recogida</option>
+                  </select>
                 </div>
                 <div>
                   <label className={labelClass} htmlFor="deca-mercancia">

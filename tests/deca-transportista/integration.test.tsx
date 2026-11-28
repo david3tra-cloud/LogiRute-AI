@@ -369,7 +369,9 @@ describe("DeCASection: identidad del transportista en interacción React", () =>
       await screen.findByRole("option", { name: new RegExp(carrierB.nombre) });
       fireEvent.keyDown(search, { key: "Escape" });
 
-      expect(screen.queryByRole("option")).toBeNull();
+      expect(
+        screen.queryByRole("option", { name: new RegExp(carrierB.nombre) }),
+      ).toBeNull();
       expect((search as HTMLInputElement).value).toBe(query);
       expect(formValue("Nombre")).toBe(before.nombre);
       expect(formValue("NIF")).toBe(before.nif);

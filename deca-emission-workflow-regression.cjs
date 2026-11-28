@@ -59,6 +59,8 @@ const makeRow = (id, estado = "BORRADOR") => ({
   destinatario_nif: null,
   destinatario_codigo_postal: "28002",
   destinatario_pais: "ES",
+  destinatario_telefono: null,
+  tipo_parada: null,
   mercancia: "Cajas",
   bultos: 1,
   peso_bruto: 2,

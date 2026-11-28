@@ -16,6 +16,7 @@ export type DecaRow = {
   destinatario_nif: string | null;
   destinatario_codigo_postal: string | null;
   destinatario_pais: string | null;
+  destinatario_telefono: string | null;
   transportista: string | null;
   transportista_habitual_id: string | null;
   transportista_nif: string | null;
@@ -36,6 +37,7 @@ export type DecaRow = {
   ciudad_destino: string | null;
   referencia_albaran: string | null;
   observaciones: string | null;
+  tipo_parada: string | null;
   created_at: string;
   updated_at: string;
   emitted_at: string | null;
@@ -89,7 +91,7 @@ export type FinalizeDecaEmissionInput = {
 };
 
 const DECA_COLUMNS =
-  "id,user_id,deleted_at,estado,fecha,empresa_habitual_id,cargador,cargador_nif,destinatario,destinatario_nif,destinatario_codigo_postal,destinatario_pais,transportista,transportista_habitual_id,transportista_nif,transportista_direccion,transportista_ciudad,transportista_codigo_postal,transportista_provincia,transportista_pais,transportista_telefono,transportista_email,transportista_notas,mercancia,bultos,peso_bruto,matricula,origen,destino,ciudad_destino,referencia_albaran,observaciones,created_at,updated_at,emitted_at,pdf_path,pdf_public_url,pdf_version,pdf_sha256,emission_request_id,emission_started_at,emission_error";
+  "id,user_id,deleted_at,estado,fecha,empresa_habitual_id,cargador,cargador_nif,destinatario,destinatario_nif,destinatario_codigo_postal,destinatario_pais,destinatario_telefono,transportista,transportista_habitual_id,transportista_nif,transportista_direccion,transportista_ciudad,transportista_codigo_postal,transportista_provincia,transportista_pais,transportista_telefono,transportista_email,transportista_notas,mercancia,bultos,peso_bruto,matricula,origen,destino,ciudad_destino,referencia_albaran,observaciones,tipo_parada,created_at,updated_at,emitted_at,pdf_path,pdf_public_url,pdf_version,pdf_sha256,emission_request_id,emission_started_at,emission_error";
 
 const DECA_PDF_BUCKET = "deca-pdf";
 
@@ -166,6 +168,7 @@ const UPDATE_COLUMNS = [
   "destinatario_nif",
   "destinatario_codigo_postal",
   "destinatario_pais",
+  "destinatario_telefono",
   "transportista",
   "transportista_habitual_id",
   "transportista_nif",
@@ -186,6 +189,7 @@ const UPDATE_COLUMNS = [
   "ciudad_destino",
   "referencia_albaran",
   "observaciones",
+  "tipo_parada",
 ] as const satisfies readonly (keyof DecaUpdate)[];
 
 export const mapLocalDecaStatusToSupabase = (
@@ -320,6 +324,7 @@ export async function insertUserDeca(deca: DeCA): Promise<DecaRow> {
     destinatario_nif: nullableText(deca.destinatarioNif),
     destinatario_codigo_postal: nullableText(deca.destinatarioCodigoPostal),
     destinatario_pais: nullableText(deca.destinatarioPais),
+    destinatario_telefono: nullableText(deca.destinatarioTelefono),
     transportista: nullableText(deca.transportista ?? transportista?.profile.nombre),
     transportista_habitual_id: transportista?.row.id ?? null,
     transportista_nif: nullableText(deca.transportistaNif ?? transportista?.profile.nif),
@@ -357,6 +362,7 @@ export async function insertUserDeca(deca: DeCA): Promise<DecaRow> {
     ciudad_destino: nullableText(deca.ciudadDestino),
     referencia_albaran: nullableText(deca.referenciaAlbaran),
     observaciones: nullableText(deca.notas),
+    tipo_parada: nullableText(deca.tipoParada),
   };
 
   const { data, error } = await supabase
@@ -759,6 +765,8 @@ export function mapSupabaseDecaToLocal(row: DecaRow): DeCA {
     destinatarioNif: row.destinatario_nif ?? undefined,
     destinatarioCodigoPostal: row.destinatario_codigo_postal ?? undefined,
     destinatarioPais: row.destinatario_pais ?? undefined,
+    destinatarioTelefono: row.destinatario_telefono ?? undefined,
+    tipoParada: (row.tipo_parada as "entrega" | "recogida" | null) ?? undefined,
     direccionDestino: row.destino ?? "",
     ciudadDestino: row.ciudad_destino ?? "",
     mercancia: row.mercancia ?? "",

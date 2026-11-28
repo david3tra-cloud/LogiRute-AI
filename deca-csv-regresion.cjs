@@ -233,6 +233,8 @@ console.log("Iniciando pruebas de regresión para importación CSV de DeCAs...\n
 {
   const template = decaTemplateCsv();
   assert.ok(template.startsWith("\uFEFF"), "La plantilla debe comenzar con BOM UTF-8");
+  assert.ok(!DECA_CSV_HEADERS.includes("destinatario_nif"), "La plantilla no debe incluir destinatario_nif");
+  assert.ok(!template.includes("destinatario_nif"), "La cabecera descargable no debe incluir destinatario_nif");
 
   const preview = previewDecasCsv(template);
   assert.equal(preview.headerError, undefined, "La plantilla debe tener todas las cabeceras requeridas");
@@ -250,6 +252,8 @@ console.log("Iniciando pruebas de regresión para importación CSV de DeCAs...\n
   assert.equal(deca.transportista, "Transportes Rápidos S.A.");
   assert.equal(deca.matriculaVehiculo, "1234-BBB");
   assert.equal(deca.referenciaAlbaran, "ALB-2026-001");
+  assert.equal(deca.destinatarioTelefono, "600000001");
+  assert.equal(deca.tipoParada, "entrega");
   console.log("PASS 7: Generación y lectura cíclica de la plantilla CSV superada.");
 }
 
@@ -269,6 +273,8 @@ console.log("Iniciando pruebas de regresión para importación CSV de DeCAs...\n
     referenciaAlbaran: "009988",
     destinatarioCodigoPostal: "08001",
     destinatarioPais: "ES",
+    destinatarioTelefono: "600111222",
+    tipoParada: "recogida",
     matriculaVehiculo: "0011-JKL",
     notas: "Prueba mapeo",
     estado: "borrador",
@@ -290,6 +296,8 @@ console.log("Iniciando pruebas de regresión para importación CSV de DeCAs...\n
     destinatario_nif: null,
     destinatario_codigo_postal: localDeca.destinatarioCodigoPostal,
     destinatario_pais: localDeca.destinatarioPais,
+    destinatario_telefono: localDeca.destinatarioTelefono,
+    tipo_parada: localDeca.tipoParada,
     transportista: localDeca.transportista,
     transportista_habitual_id: "carrier-uuid",
     transportista_nif: null,
@@ -327,6 +335,8 @@ console.log("Iniciando pruebas de regresión para importación CSV de DeCAs...\n
   assert.equal(mappedBack.ciudadDestino, localDeca.ciudadDestino);
   assert.equal(mappedBack.destinatarioCodigoPostal, localDeca.destinatarioCodigoPostal);
   assert.equal(mappedBack.destinatarioPais, localDeca.destinatarioPais);
+  assert.equal(mappedBack.destinatarioTelefono, localDeca.destinatarioTelefono);
+  assert.equal(mappedBack.tipoParada, localDeca.tipoParada);
   {
     const optionalDraftCsv = [
       "fecha;cargador;destinatario;ciudad_destino;mercancia",
@@ -565,6 +575,33 @@ console.log("Iniciando pruebas de regresión para importación CSV de DeCAs...\n
     );
   }
   console.log("PASS: nombre, ID o NIF informados conservan la resolución obligatoria del transportista.");
+}
+
+// 15. Teléfono del destinatario y tipo de parada en CSV (válido, vacío e inválido)
+{
+  const phoneAndTypeCsv = [
+    "fecha;cargador;destinatario;ciudad_destino;mercancia;destinatario_telefono;tipo",
+    "2026-11-28;Cargador;Cliente 1;Valencia;Cajas;600123456;recogida",
+    "2026-11-28;Cargador;Cliente 2;Madrid;Palets;+34 611 222 333;PICKUP",
+    "2026-11-28;Cargador;Cliente 3;Sevilla;Bidones;;delivery",
+    "2026-11-28;Cargador;Cliente 4;Bilbao;Sacos;600999888;",
+    "2026-11-28;Cargador;Cliente 5;Zaragoza;Cajas;600000111;transbordo",
+  ].join("\r\n");
+
+  const preview = previewDecasCsv(phoneAndTypeCsv);
+  assert.equal(preview.headerError, undefined);
+  assert.equal(preview.detectedRows, 5);
+  assert.equal(preview.rows[0].deca.destinatarioTelefono, "600123456");
+  assert.equal(preview.rows[0].deca.tipoParada, "recogida");
+  assert.equal(preview.rows[1].deca.destinatarioTelefono, "+34 611 222 333");
+  assert.equal(preview.rows[1].deca.tipoParada, "recogida");
+  assert.equal(preview.rows[2].deca.destinatarioTelefono, undefined);
+  assert.equal(preview.rows[2].deca.tipoParada, "entrega");
+  assert.equal(preview.rows[3].deca.destinatarioTelefono, "600999888");
+  assert.equal(preview.rows[3].deca.tipoParada, undefined);
+  assert.equal(preview.rows[4].deca, undefined);
+  assert.match(preview.rows[4].reason, /Valor de tipo desconocido/);
+  console.log("PASS 15: destinatario_telefono y tipo (válido, vacío e inválido) validados en CSV.");
 }
 
 console.log("\nTodas las pruebas de regresión de CSV pasaron satisfactoriamente.");
