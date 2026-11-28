@@ -394,7 +394,7 @@ const DeliveryCard: React.FC<DeliveryCardProps> = ({
                         }}
                         className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-white border-2 border-green-600 text-green-600 hover:bg-green-50 text-[10px] font-black transition-all uppercase"
                       >
-                        <CheckCircle size={14} /> Entregado
+                        <CheckCircle size={14} /> Realizada
                       </button>
                       <button
                         type="button"
