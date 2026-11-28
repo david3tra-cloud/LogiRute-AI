@@ -26,6 +26,8 @@ export const OPTIONAL_DECA_CSV_HEADERS = [
   "transportista_nif",
   "matricula",
   "referencia_albaran",
+  "destinatario_telefono",
+  "tipo",
 ] as const;
 
 export const DECA_CSV_HEADERS = [
@@ -42,7 +44,8 @@ export const DECA_CSV_HEADERS = [
   "referencia_albaran",
   "destinatario_codigo_postal",
   "destinatario_pais",
-  "destinatario_nif",
+  "destinatario_telefono",
+  "tipo",
 ] as const;
 
 export type DecaCsvRow = {
@@ -81,6 +84,17 @@ const parseWeight = (value: string) => {
 
 const isValidPackageCount = (value: string) =>
   /^\d+$/.test(value) && Number.isSafeInteger(Number(value));
+
+const TIPO_ENTREGA = new Set(["entrega", "delivery"]);
+const TIPO_RECOGIDA = new Set(["recogida", "pickup"]);
+
+const PHONE_CSV_HEADERS = [
+  "destinatario_telefono",
+  "telefono_destinatario",
+  "telefono",
+  "movil",
+  "phone",
+] as const;
 
 const createUniqueDecaId = (index: number): string => {
   if (
@@ -153,6 +167,9 @@ export const previewDecasCsv = (
       const destinatarioCodigoPostal = getVal("destinatario_codigo_postal");
       const destinatarioPais = getVal("destinatario_pais");
       const destinatarioNif = getVal("destinatario_nif");
+      const destinatarioTelefono = getVal("destinatario_telefono") ||
+        PHONE_CSV_HEADERS.map(h => getVal(h)).find(v => v);
+      const tipoRaw = getVal("tipo");
       const transportista = getVal("transportista");
       const cargadorId = getVal("cargador_id");
       const cargadorNif = getVal("cargador_nif");
@@ -195,6 +212,20 @@ export const previewDecasCsv = (
         };
       }
 
+      let tipoParada: "entrega" | "recogida" | undefined;
+      if (!tipoRaw) {
+        tipoParada = undefined;
+      } else if (TIPO_ENTREGA.has(tipoRaw.toLowerCase())) {
+        tipoParada = "entrega";
+      } else if (TIPO_RECOGIDA.has(tipoRaw.toLowerCase())) {
+        tipoParada = "recogida";
+      } else {
+        return {
+          rowNumber: index + 2,
+          reason: `Valor de tipo desconocido: "${tipoRaw}". Usa: entrega, delivery, recogida o pickup.`,
+        };
+      }
+
       const now = new Date().toISOString();
       const deca: DeCA = {
         id: createUniqueDecaId(index),
@@ -211,6 +242,8 @@ export const previewDecasCsv = (
         ciudadDestino,
         destinatarioCodigoPostal: destinatarioCodigoPostal || undefined,
         destinatarioPais: destinatarioPais || undefined,
+        destinatarioTelefono: destinatarioTelefono || undefined,
+        tipoParada,
         mercancia,
         numeroBultos: bultos || undefined,
         pesoKg,
@@ -236,4 +269,4 @@ export const previewDecasCsv = (
 };
 
 export const decaTemplateCsv = () =>
-  `\uFEFF${DECA_CSV_HEADERS.join(";")}\r\n2026-10-04;Empresa Ejemplo S.L.;Cliente Ejemplo S.L.;Calle Mayor 12;Valencia;Mercancía de ejemplo;12;1250.5;Transportes Rápidos S.A.;1234-BBB;ALB-2026-001;;;`;
+  `\uFEFF${DECA_CSV_HEADERS.join(";")}\r\n2026-10-04;Empresa Ejemplo S.L.;Cliente Ejemplo S.L.;Calle Mayor 12;Valencia;Mercancía de ejemplo;12;1250.5;Transportes Rápidos S.A.;1234-BBB;ALB-2026-001;;;600000001;entrega`;

@@ -314,6 +314,8 @@ const savedRow = {
   destinatario_nif: null,
   destinatario_codigo_postal: null,
   destinatario_pais: null,
+  destinatario_telefono: null,
+  tipo_parada: null,
   transportista: "Transportista repetido",
   transportista_habitual_id: "uuid-b",
   transportista_nif: "T-B",

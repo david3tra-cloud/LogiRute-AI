@@ -35,6 +35,7 @@ import {
   DeliveryType,
 } from "./types";
 import DeCASection from "./DeCASection";
+import { mapDeCAToRouteStopFields } from "./decaBulkAddToRoutes";
 import BillingSection from "./BillingSection";
 import { geocodeAddress } from "./geocodingService";
 import { optimizeDeliveries } from "./routeService";
@@ -1216,6 +1217,7 @@ const App: React.FC = () => {
           `Referencia: ${safeText(deca.referenciaAlbaran)}`,
       ].filter(Boolean).join(" · ");
 
+      const { phone, type } = mapDeCAToRouteStopFields(deca);
       const newDelivery: Delivery = {
         id: `deca-${randomUUID.call(globalThis.crypto)}`,
         decaId: deca.id,
@@ -1226,9 +1228,10 @@ const App: React.FC = () => {
           "DeCA emitido",
         recipient: safeText(deca.destinatario),
         address,
+        phone,
         coordinates,
         status: DeliveryStatus.PENDING,
-        type: DeliveryType.DELIVERY,
+        type,
         notes: notes || undefined,
         pesoKg: parseLecturaKm(deca.pesoKg ?? ""),
       };

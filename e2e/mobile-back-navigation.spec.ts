@@ -962,6 +962,8 @@ test.describe("T7 — Secuencia X/Cancelar → Atrás → Adelante coherente", (
       destinatario_nif: null,
       destinatario_codigo_postal: null,
       destinatario_pais: null,
+      destinatario_telefono: null,
+      tipo_parada: null,
       transportista: null,
       transportista_habitual_id: null,
       transportista_nif: null,

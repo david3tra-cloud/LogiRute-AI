@@ -59,6 +59,7 @@ export type Database = {
           destinatario_nif: string | null
           destinatario_codigo_postal: string | null
           destinatario_pais: string | null
+          destinatario_telefono: string | null
           destino: string | null
           emitted_at: string | null
           emission_error: string | null
@@ -73,6 +74,7 @@ export type Database = {
           transportista: string | null
           transportista_habitual_id: string | null
           transportista_nif: string | null
+          tipo_parada: string | null
           updated_at: string
           user_id: string
         }
@@ -85,6 +87,7 @@ export type Database = {
           destinatario_nif?: string | null
           destinatario_codigo_postal?: string | null
           destinatario_pais?: string | null
+          destinatario_telefono?: string | null
           destino?: string | null
           emitted_at?: string | null
           emission_error?: string | null
@@ -99,6 +102,7 @@ export type Database = {
           transportista?: string | null
           transportista_habitual_id?: string | null
           transportista_nif?: string | null
+          tipo_parada?: string | null
           updated_at?: string
           user_id: string
         }
@@ -111,6 +115,7 @@ export type Database = {
           destinatario_nif?: string | null
           destinatario_codigo_postal?: string | null
           destinatario_pais?: string | null
+          destinatario_telefono?: string | null
           destino?: string | null
           emitted_at?: string | null
           emission_error?: string | null
@@ -125,6 +130,7 @@ export type Database = {
           transportista?: string | null
           transportista_habitual_id?: string | null
           transportista_nif?: string | null
+          tipo_parada?: string | null
           updated_at?: string
           user_id?: string
         }
