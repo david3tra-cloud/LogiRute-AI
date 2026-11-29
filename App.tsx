@@ -8,6 +8,7 @@ import React, {
 import { useAppNavigation } from "./useAppNavigation";
 import { AppModule } from "./navigationHistory";
 import {
+  ArrowUpRight,
   Plus,
   Loader2,
   X,
@@ -1564,7 +1565,7 @@ const App: React.FC = () => {
         </div>
         <nav
           aria-label="Secciones principales"
-          className="order-3 flex w-full shrink-0 items-center justify-center gap-1 rounded-xl bg-slate-100 p-1 sm:order-none sm:w-auto"
+          className="order-3 flex w-full shrink-0 flex-wrap items-center justify-center gap-1 rounded-xl bg-slate-100 p-1 sm:order-none sm:w-auto"
         >
           {navigationModules.map((module) => (
             <button
@@ -1581,6 +1582,21 @@ const App: React.FC = () => {
               {module.label}
             </button>
           ))}
+          <a
+            href="https://docutocsv-original-aistudio-kappa.vercel.app/"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1 rounded-lg px-2 py-2 text-[10px] font-black text-slate-500 transition hover:text-slate-800 sm:px-4 sm:text-xs"
+          >
+            <img
+              src="/docutocsv-icon-512.png"
+              alt=""
+              loading="lazy"
+              className="h-5 w-5 shrink-0 rounded object-cover"
+            />
+            DocuTo CSV
+            <ArrowUpRight size={10} aria-hidden="true" className="shrink-0 opacity-60" />
+          </a>
         </nav>
         <div className="ml-auto flex min-w-0 max-w-[55%] items-center justify-end gap-2 sm:max-w-[40%] sm:gap-3">
           <span

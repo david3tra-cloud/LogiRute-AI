@@ -1,4 +1,11 @@
-import { ArrowUpRight, Download, FileText, Map, Receipt } from "lucide-react";
+import {
+  ArrowUpRight,
+  Download,
+  FileSpreadsheet,
+  FileText,
+  Map,
+  Receipt,
+} from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import type { AppModule } from "./navigationHistory";
 
@@ -153,7 +160,7 @@ export default function HomeSection({
           </aside>
         )}
 
-        <div className="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        <div className="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-2">
           {accessCards.map((card) => {
             const Icon = card.icon;
             return (
@@ -188,6 +195,35 @@ export default function HomeSection({
               </button>
             );
           })}
+          <a
+            href="https://docutocsv-original-aistudio-kappa.vercel.app/"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="group relative flex min-h-36 items-center gap-4 overflow-hidden rounded-2xl border border-amber-200 bg-gradient-to-br from-amber-50 via-white to-orange-50 p-4 text-left shadow-sm transition duration-200 hover:-translate-y-0.5 hover:shadow-md focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-500 focus-visible:ring-offset-2 focus-visible:ring-offset-slate-50"
+          >
+            <span
+              aria-hidden="true"
+              className="absolute inset-y-0 left-0 w-1 bg-amber-500"
+            />
+            <span
+              aria-hidden="true"
+              className="inline-flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-amber-600 text-white shadow-sm"
+            >
+              <FileSpreadsheet size={22} strokeWidth={2.2} />
+            </span>
+            <span className="flex min-w-0 flex-1 flex-col">
+              <span className="text-base font-black text-slate-900 sm:text-lg">
+                DocuTo CSV
+              </span>
+              <span className="mt-1 text-sm leading-snug text-slate-600">
+                Convierte documentos de transporte a CSV.
+              </span>
+              <span className="mt-2 inline-flex items-center gap-1 text-xs font-extrabold text-slate-700 transition group-hover:text-slate-950">
+                Abrir herramienta
+                <ArrowUpRight size={14} aria-hidden="true" />
+              </span>
+            </span>
+          </a>
         </div>
       </div>
     </main>
