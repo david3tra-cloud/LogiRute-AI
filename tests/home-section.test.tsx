@@ -142,4 +142,15 @@ describe("HomeSection", () => {
       screen.queryByRole("heading", { name: "Instala LogiRute" }),
     ).toBeNull();
   });
+
+  it("renders the DocuTo CSV external link card", () => {
+    render(<HomeSection {...makeProps()} />);
+
+    const link = screen.getByRole("link", { name: /DocuTo CSV/ });
+    expect(link.getAttribute("href")).toBe(
+      "https://docutocsv-original-aistudio-kappa.vercel.app/",
+    );
+    expect(link.getAttribute("target")).toBe("_blank");
+    expect(link.getAttribute("rel")).toBe("noopener noreferrer");
+  });
 });
