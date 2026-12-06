@@ -21,6 +21,7 @@ export default defineConfig({
       "tests/deca-identities-*.test.tsx",
       "tests/billing-activity-*.test.ts",
       "tests/billing-activity-*.test.tsx",
+      "tests/billing-pricing.test.ts",
       "tests/home-section.test.tsx",
     ],
     setupFiles: ["tests/deca-transportista/integration.setup.ts"],
