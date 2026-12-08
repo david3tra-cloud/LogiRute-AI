@@ -8,6 +8,7 @@ import {
 import JornadaDetalle from "./JornadaDetalle";
 import { aggregateKilometros, aggregatePesos } from "./jornadaMetricas.mjs";
 import { downloadBillingActivityPdf } from "./billingActivityPdf";
+import BillingPricingSection from "./BillingPricingSection";
 
 interface Props { userId?: string }
 
@@ -439,9 +440,9 @@ const BillingSection: React.FC<Props> = ({ userId }) => {
             })}
           </div>
         </>}
-      </> : <div className="rounded-2xl border bg-white p-5 text-sm text-slate-600">
-        Pendiente de configurar: autofacturas y tarifas
-      </div>}
+      </> : (
+        <BillingPricingSection userId={userId} records={records} />
+      )}
     </div>
   </div>;
 };
