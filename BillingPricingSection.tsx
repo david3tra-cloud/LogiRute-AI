@@ -137,7 +137,12 @@ const BillingPricingSection: React.FC<Props> = ({ userId, records, remote }) => 
   const [isConceptsOpen, setIsConceptsOpen] = useState(false);
   const [openDayRecords, setOpenDayRecords] = useState<Record<string, boolean>>({});
   const [syncWarning, setSyncWarning] = useState(false);
-  const [remoteReady, setRemoteReady] = useState(!remote || !userId);
+  const [remoteReadyScope, setRemoteReadyScope] = useState<{
+    remote: BillingPricingRemote;
+    userId: string;
+    periodType: PricingPeriodType;
+    periodAnchor: string;
+  } | null>(null);
   const localEditRevision = useRef(0);
   const configDirty = useRef(false);
   const draftDirty = useRef(false);
@@ -165,6 +170,12 @@ const BillingPricingSection: React.FC<Props> = ({ userId, records, remote }) => 
     : periodType === "week"
       ? getPeriodBounds("week", periodAnchor).start
       : periodAnchor;
+  const remoteReady = !remote || !userId || (
+    remoteReadyScope?.remote === remote &&
+    remoteReadyScope.userId === userId &&
+    remoteReadyScope.periodType === periodType &&
+    remoteReadyScope.periodAnchor === periodAnchor
+  );
   const configSaver = useMemo(() => remote && userId
     ? createDebouncedSaver(async (value: PricingConfig) => {
         try {
@@ -199,7 +210,6 @@ const BillingPricingSection: React.FC<Props> = ({ userId, records, remote }) => 
   useEffect(() => {
     const loadedConfig = migratePricingConfig(loadPricingConfig(userId));
     setConfig(loadedConfig);
-    savePricingConfig(userId, loadedConfig);
     setRecordQuantities(loadRecordQuantities(userId));
     setExcludedRecordIds(loadExcludedRecordIds(userId));
   }, [userId]);
@@ -447,10 +457,7 @@ const BillingPricingSection: React.FC<Props> = ({ userId, records, remote }) => 
   );
 
   useEffect(() => {
-    if (!remote || !userId) {
-      setRemoteReady(true);
-      return;
-    }
+    if (!remote || !userId) return;
     let cancelled = false;
     const revisionAtRequest = localEditRevision.current;
     const periodKey = periodType === "month" ? periodAnchor.slice(0, 7) : proforma.periodStart;
@@ -460,7 +467,6 @@ const BillingPricingSection: React.FC<Props> = ({ userId, records, remote }) => 
     const localExcluded = excludedRecordIds.filter((id) => recordIds.has(id));
     const localDraft: PeriodDraft = { recordQuantities: localQuantities, excludedRecordIds: localExcluded, supplements };
 
-    setRemoteReady(false);
     void Promise.allSettled([
       remote.loadConfig(userId),
       remote.loadDraft(userId, periodType, periodKey),
@@ -471,13 +477,18 @@ const BillingPricingSection: React.FC<Props> = ({ userId, records, remote }) => 
       else if (configResult.value) {
         const remoteRow = configResult.value;
         const localAt = getLocalSyncUpdatedAt(userId, "config");
-        if (shouldApplyRemoteResponse(revisionAtRequest, localEditRevision.current, localAt, remoteRow.updatedAt)) {
-          const value = remoteRow.value as PricingConfig;
+        const hasLocalConfig = hasSavedPricingConfig(userId);
+        const localEditedDuringLoad = revisionAtRequest !== localEditRevision.current;
+        if (!localEditedDuringLoad && (
+          !hasLocalConfig ||
+          shouldApplyRemoteResponse(revisionAtRequest, localEditRevision.current, localAt, remoteRow.updatedAt)
+        )) {
+          const value = migratePricingConfig(remoteRow.value as PricingConfig);
           setConfig(value);
           savePricingConfig(userId, value);
           markLocalSyncUpdatedAt(userId, "config", remoteRow.updatedAt);
           configDirty.current = false;
-        } else if (revisionAtRequest !== localEditRevision.current || (localAt && Date.parse(localAt) > Date.parse(remoteRow.updatedAt))) {
+        } else if (localEditedDuringLoad || (hasLocalConfig && localAt && Date.parse(localAt) > Date.parse(remoteRow.updatedAt))) {
           configDirty.current = true;
         }
       } else if (hasSavedPricingConfig(userId) && revisionAtRequest === localEditRevision.current) {
@@ -528,7 +539,7 @@ const BillingPricingSection: React.FC<Props> = ({ userId, records, remote }) => 
       }
       if (cancelled) return;
       setSyncWarning(failed);
-      setRemoteReady(true);
+      setRemoteReadyScope({ remote, userId, periodType, periodAnchor });
     });
     return () => { cancelled = true; };
   }, [remote, userId, periodType, periodAnchor]);

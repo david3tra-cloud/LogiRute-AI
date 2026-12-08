@@ -3,9 +3,13 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import BillingPricingSection from "../BillingPricingSection";
 import { DEFAULT_PRICING_CONFIG } from "../billingPricing";
 import { savePricingConfig } from "../billingPricingStorage";
-import type { BillingPricingRemote } from "../billingPricingSupabaseService";
+import {
+  createBillingPricingRemote,
+  type BillingPricingRemote,
+} from "../billingPricingSupabaseService";
 import { getLocalSyncUpdatedAt } from "../billingPricingStorage";
 import type { BillingRecord } from "../billingSupabaseService";
+import type { SupabaseClient } from "@supabase/supabase-js";
 import { DeliveryStatus, DeliveryType, type Delivery } from "../types";
 
 const makeStop = (
@@ -96,6 +100,102 @@ describe("BillingPricingSection", () => {
     expect(
       screen.getByText(/No hay jornadas enviadas a Facturación en este periodo/i),
     ).toBeTruthy();
+  });
+
+  it("hydrates an empty local tariff from the real remote row without upserting it", async () => {
+    expect(localStorage.length).toBe(0);
+    const remoteConfig = {
+      ...DEFAULT_PRICING_CONFIG,
+      dailyFixedRate: 68,
+      minimumPerService: 93,
+    };
+    const configQuery = {
+      select: vi.fn().mockReturnThis(),
+      eq: vi.fn().mockReturnThis(),
+      maybeSingle: vi.fn().mockResolvedValue({
+        data: { config: remoteConfig, updated_at: "2026-12-08T10:00:00Z" },
+        error: null,
+      }),
+      upsert: vi.fn().mockReturnThis(),
+      single: vi.fn().mockResolvedValue({
+        data: { config: remoteConfig, updated_at: "2026-12-08T10:00:00Z" },
+        error: null,
+      }),
+    };
+    const draftQuery = {
+      select: vi.fn().mockReturnThis(),
+      eq: vi.fn().mockReturnThis(),
+      maybeSingle: vi.fn().mockResolvedValue({ data: null, error: null }),
+      upsert: vi.fn().mockReturnThis(),
+      single: vi.fn().mockResolvedValue({ data: null, error: null }),
+    };
+    const client = {
+      from: vi.fn((table: string) => table === "billing_pricing_configs" ? configQuery : draftQuery),
+    } as unknown as SupabaseClient;
+    const remote = createBillingPricingRemote(client);
+
+    render(<BillingPricingSection userId="user-1" records={[]} remote={remote} />);
+    await waitFor(() => expect(getLocalSyncUpdatedAt("user-1", "config")).toBe("2026-12-08T10:00:00Z"));
+
+    fireEvent.click(screen.getByRole("button", { name: /Tarifa y conceptos/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Fijo diario/ }));
+    expect((screen.getByLabelText(/Fijo diario/) as HTMLInputElement).value).toBe("68");
+    expect(configQuery.upsert).not.toHaveBeenCalled();
+  });
+
+  it("waits for the first remote read before uploading a local edit", async () => {
+    let resolveConfig!: (row: { value: typeof DEFAULT_PRICING_CONFIG; updatedAt: string } | null) => void;
+    const configResponse = new Promise<{ value: typeof DEFAULT_PRICING_CONFIG; updatedAt: string } | null>((resolve) => {
+      resolveConfig = resolve;
+    });
+    const saveConfig = vi.fn(async (_userId: string, value: unknown) => ({
+      value,
+      updatedAt: "2026-12-08T10:00:00Z",
+    }));
+    const remote: BillingPricingRemote = {
+      loadConfig: vi.fn(() => configResponse),
+      saveConfig,
+      loadDraft: async () => null,
+      saveDraft: async (_userId, _type, _key, value) => ({
+        value,
+        updatedAt: "2026-12-08T10:00:00Z",
+      }),
+    };
+    const view = render(<BillingPricingSection userId="user-1" records={[]} />);
+    fireEvent.click(screen.getByRole("button", { name: /Tarifa y conceptos/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Fijo diario/ }));
+    fireEvent.change(screen.getByLabelText(/Fijo diario/) as HTMLInputElement, { target: { value: "31" } });
+
+    view.rerender(<BillingPricingSection userId="user-1" records={[]} remote={remote} />);
+    await waitFor(() => expect(remote.loadConfig).toHaveBeenCalledTimes(1));
+    await new Promise((resolve) => setTimeout(resolve, 550));
+    expect(saveConfig).not.toHaveBeenCalled();
+
+    resolveConfig(null);
+    await waitFor(() => expect(saveConfig).toHaveBeenCalledTimes(1));
+    expect(saveConfig.mock.calls[0][1]).toMatchObject({ dailyFixedRate: 31 });
+  });
+
+  it("does not upload the default tariff when remote and local storage are empty", async () => {
+    const saveConfig = vi.fn(async (_userId: string, value: unknown) => ({
+      value,
+      updatedAt: "2026-12-08T10:00:00Z",
+    }));
+    const remote: BillingPricingRemote = {
+      loadConfig: async () => null,
+      saveConfig,
+      loadDraft: async () => null,
+      saveDraft: async (_userId, _type, _key, value) => ({
+        value,
+        updatedAt: "2026-12-08T10:00:00Z",
+      }),
+    };
+
+    render(<BillingPricingSection userId="user-1" records={[]} remote={remote} />);
+    await new Promise((resolve) => setTimeout(resolve, 600));
+
+    expect(saveConfig).not.toHaveBeenCalled();
+    expect(localStorage.length).toBe(0);
   });
 
   it("keeps local data and shows a notice when the remote billing tables are missing", async () => {
