@@ -5,18 +5,23 @@ import {
   type PricingConfig,
   type PricingMode,
   type PricingPeriodType,
-  type ProformaOverrides,
   type ProformaSupplement,
 } from "./billingPricing";
 import { userStorageKey } from "./destinatariosService";
 
 export const BILLING_PRICING_CONFIG_KEY = "logiroute_billing_pricing_config_v1";
-export const BILLING_PROFORMA_DRAFTS_KEY = "logiroute_billing_proforma_drafts_v1";
+export const BILLING_RECORD_QUANTITIES_KEY =
+  "logiroute_billing_record_quantities_v1";
+export const BILLING_EXCLUDED_RECORDS_KEY =
+  "logiroute_billing_excluded_records_v1";
+export const BILLING_PERIOD_SUPPLEMENTS_KEY =
+  "logiroute_billing_period_supplements_v1";
 
 const VALID_MODES: ReadonlySet<PricingMode> = new Set([
   "unit",
   "bundle",
   "total",
+  "percent",
   "weight_tiers",
 ]);
 
@@ -53,6 +58,9 @@ const isPricingConcept = (value: unknown): value is PricingConcept => {
     !isFiniteNonNegative(item.unitPrice) ||
     typeof item.enabled !== "boolean"
   ) {
+    return false;
+  }
+  if (item.percent !== undefined && !isFiniteNonNegative(item.percent)) {
     return false;
   }
   if (
@@ -118,6 +126,88 @@ export function savePricingConfig(
   }
 }
 
+const isRecordQuantitiesMap = (
+  value: unknown,
+): value is Record<string, number> => {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  for (const qty of Object.values(value as Record<string, unknown>)) {
+    if (!isFiniteNonNegative(qty)) return false;
+  }
+  return true;
+};
+
+export function loadRecordQuantities(userId?: string): Record<string, number> {
+  if (!userId) return {};
+  try {
+    const raw = localStorage.getItem(
+      userStorageKey(BILLING_RECORD_QUANTITIES_KEY, userId),
+    );
+    if (raw === null) return {};
+    const parsed: unknown = JSON.parse(raw);
+    return isRecordQuantitiesMap(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+export function saveRecordQuantities(
+  userId: string | undefined,
+  quantities: Record<string, number>,
+): boolean {
+  if (!userId || !isRecordQuantitiesMap(quantities)) return false;
+  try {
+    localStorage.setItem(
+      userStorageKey(BILLING_RECORD_QUANTITIES_KEY, userId),
+      JSON.stringify(quantities),
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function loadExcludedRecordIds(userId?: string): string[] {
+  if (!userId) return [];
+  try {
+    const raw = localStorage.getItem(
+      userStorageKey(BILLING_EXCLUDED_RECORDS_KEY, userId),
+    );
+    if (raw === null) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (
+      !Array.isArray(parsed) ||
+      parsed.some((id) => typeof id !== "string" || !id)
+    ) {
+      return [];
+    }
+    return [...new Set(parsed)];
+  } catch {
+    return [];
+  }
+}
+
+export function saveExcludedRecordIds(
+  userId: string | undefined,
+  excludedIds: readonly string[],
+): boolean {
+  if (
+    !userId ||
+    !Array.isArray(excludedIds) ||
+    excludedIds.some((id) => typeof id !== "string" || !id)
+  ) {
+    return false;
+  }
+  try {
+    localStorage.setItem(
+      userStorageKey(BILLING_EXCLUDED_RECORDS_KEY, userId),
+      JSON.stringify([...new Set(excludedIds)]),
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 const isSupplement = (value: unknown): value is ProformaSupplement => {
   if (!value || typeof value !== "object") return false;
   const item = value as Partial<ProformaSupplement>;
@@ -130,56 +220,28 @@ const isSupplement = (value: unknown): value is ProformaSupplement => {
   );
 };
 
-const isProformaOverrides = (value: unknown): value is ProformaOverrides => {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
-  const item = value as Partial<ProformaOverrides>;
-  if (item.conceptQuantities !== undefined) {
-    if (
-      !item.conceptQuantities ||
-      typeof item.conceptQuantities !== "object" ||
-      Array.isArray(item.conceptQuantities)
-    ) {
-      return false;
-    }
-    for (const qty of Object.values(item.conceptQuantities)) {
-      if (!isFiniteNonNegative(qty)) return false;
-    }
-  }
-  if (
-    item.dailyFixedQuantity !== undefined &&
-    !isFiniteNonNegative(item.dailyFixedQuantity)
-  ) {
-    return false;
-  }
-  if (
-    item.supplements !== undefined &&
-    (!Array.isArray(item.supplements) || !item.supplements.every(isSupplement))
-  ) {
-    return false;
-  }
-  return true;
-};
-
-const periodDraftKey = (
+const periodKey = (
   periodType: PricingPeriodType,
   periodAnchor: string,
 ): string => `${periodType}:${periodAnchor}`;
 
-const readDraftMap = (userId: string): Record<string, ProformaOverrides> => {
+const readSupplementsMap = (
+  userId: string,
+): Record<string, ProformaSupplement[]> => {
   try {
     const raw = localStorage.getItem(
-      userStorageKey(BILLING_PROFORMA_DRAFTS_KEY, userId),
+      userStorageKey(BILLING_PERIOD_SUPPLEMENTS_KEY, userId),
     );
     if (raw === null) return {};
     const parsed: unknown = JSON.parse(raw);
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
       return {};
     }
-    const result: Record<string, ProformaOverrides> = {};
+    const result: Record<string, ProformaSupplement[]> = {};
     for (const [key, value] of Object.entries(
       parsed as Record<string, unknown>,
     )) {
-      if (isProformaOverrides(value)) {
+      if (Array.isArray(value) && value.every(isSupplement)) {
         result[key] = value;
       }
     }
@@ -189,30 +251,35 @@ const readDraftMap = (userId: string): Record<string, ProformaOverrides> => {
   }
 };
 
-export function loadProformaOverrides(
+export function loadPeriodSupplements(
   userId: string | undefined,
   periodType: PricingPeriodType,
   periodAnchor: string,
-): ProformaOverrides {
-  if (!userId || !periodAnchor) return {};
-  const map = readDraftMap(userId);
-  return map[periodDraftKey(periodType, periodAnchor)] ?? {};
+): ProformaSupplement[] {
+  if (!userId || !periodAnchor) return [];
+  const map = readSupplementsMap(userId);
+  return map[periodKey(periodType, periodAnchor)] ?? [];
 }
 
-export function saveProformaOverrides(
+export function savePeriodSupplements(
   userId: string | undefined,
   periodType: PricingPeriodType,
   periodAnchor: string,
-  overrides: ProformaOverrides,
+  supplements: readonly ProformaSupplement[],
 ): boolean {
-  if (!userId || !periodAnchor || !isProformaOverrides(overrides)) {
+  if (
+    !userId ||
+    !periodAnchor ||
+    !Array.isArray(supplements) ||
+    !supplements.every(isSupplement)
+  ) {
     return false;
   }
   try {
-    const map = readDraftMap(userId);
-    map[periodDraftKey(periodType, periodAnchor)] = overrides;
+    const map = readSupplementsMap(userId);
+    map[periodKey(periodType, periodAnchor)] = [...supplements];
     localStorage.setItem(
-      userStorageKey(BILLING_PROFORMA_DRAFTS_KEY, userId),
+      userStorageKey(BILLING_PERIOD_SUPPLEMENTS_KEY, userId),
       JSON.stringify(map),
     );
     return true;

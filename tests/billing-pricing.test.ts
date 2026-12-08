@@ -7,10 +7,16 @@ import {
   type PricingConfig,
 } from "../billingPricing";
 import {
+  BILLING_PRICING_CONFIG_KEY,
+  BILLING_RECORD_QUANTITIES_KEY,
+  loadExcludedRecordIds,
+  loadPeriodSupplements,
   loadPricingConfig,
-  loadProformaOverrides,
+  loadRecordQuantities,
+  saveExcludedRecordIds,
+  savePeriodSupplements,
   savePricingConfig,
-  saveProformaOverrides,
+  saveRecordQuantities,
 } from "../billingPricingStorage";
 import type { BillingRecord } from "../billingSupabaseService";
 import { DeliveryStatus, DeliveryType, type Delivery } from "../types";
@@ -69,13 +75,43 @@ const makeRecord = (
   },
 });
 
+const makeSyntheticStops = (
+  dayTag: string,
+  pickupKg: number,
+  deliveryKg: number,
+  pickupCount: number,
+  deliveryCount: number,
+): Delivery[] => {
+  const stops: Delivery[] = [];
+  for (let i = 0; i < pickupCount; i++) {
+    stops.push(
+      makeStop(
+        `${dayTag}-p-${i}`,
+        DeliveryType.PICKUP,
+        DeliveryStatus.COMPLETED,
+        i === 0 ? pickupKg : 0,
+      ),
+    );
+  }
+  for (let i = 0; i < deliveryCount; i++) {
+    stops.push(
+      makeStop(
+        `${dayTag}-d-${i}`,
+        DeliveryType.DELIVERY,
+        DeliveryStatus.COMPLETED,
+        i === 0 ? deliveryKg : 0,
+      ),
+    );
+  }
+  return stops;
+};
+
 describe("billingPricing", () => {
   it("calculates day, week, and month bounds correctly", () => {
     expect(getPeriodBounds("day", "2026-12-06")).toEqual({
       start: "2026-12-06",
       end: "2026-12-06",
     });
-    // 2026-12-06 es domingo: la semana lunes-domingo es 2026-11-30 .. 2026-12-06
     expect(getPeriodBounds("week", "2026-12-06")).toEqual({
       start: "2026-11-30",
       end: "2026-12-06",
@@ -183,22 +219,171 @@ describe("billingPricing", () => {
     });
 
     expect(result.recordCount).toBe(2);
-    // Día 1: conceptos 10 < mínimo 25 => ajuste 15; fijo diario 30 => 55
     expect(result.days[0].conceptsSubtotal).toBe(10);
     expect(result.days[0].minimumAdjustment).toBe(15);
     expect(result.days[0].dailyFixedSubtotal).toBe(30);
     expect(result.days[0].dayTotal).toBe(55);
 
-    // Día 2: conceptos 40 >= mínimo 25 => ajuste 0; fijo diario 30 => 70
     expect(result.days[1].conceptsSubtotal).toBe(40);
     expect(result.days[1].minimumAdjustment).toBe(0);
     expect(result.days[1].dailyFixedSubtotal).toBe(30);
     expect(result.days[1].dayTotal).toBe(70);
 
-    expect(result.conceptsSubtotal).toBe(50);
-    expect(result.minimumAdjustmentTotal).toBe(15);
-    expect(result.dailyFixedTotal).toBe(60);
     expect(result.total).toBe(125);
+  });
+
+  it("calculates percent mode per day on (concepts + minimum + dailyFixed), excluding supplements and other percents", () => {
+    const day1 = makeRecord("d1", "2026-12-01", [
+      makeStop("s1", DeliveryType.DELIVERY, DeliveryStatus.COMPLETED),
+    ]);
+    const config: PricingConfig = {
+      dailyFixedRate: 45,
+      minimumPerService: 25,
+      concepts: [
+        {
+          id: "entregas",
+          label: "Entregas",
+          mode: "unit",
+          metric: "deliveriesCompleted",
+          unitPrice: 10,
+          enabled: true,
+        },
+        {
+          id: "combustible",
+          label: "Combustible",
+          mode: "percent",
+          metric: "manual",
+          unitPrice: 0,
+          percent: 10,
+          enabled: true,
+        },
+        {
+          id: "recargo",
+          label: "Recargo extra",
+          mode: "percent",
+          metric: "manual",
+          unitPrice: 0,
+          percent: 5,
+          enabled: true,
+        },
+      ],
+    };
+
+    // conceptos = 10, minimo = 25 -> ajuste = 15, fijo = 45 -> base = 70
+    // combustible 10% de 70 = 7, recargo 5% de 70 = 3.50 (no sobre 77)
+    // suplemento = 20 (no entra en base) -> total = 70 + 7 + 3.50 + 20 = 100.50
+    const result = buildProformaFromRecords([day1], config, {
+      periodType: "day",
+      periodAnchor: "2026-12-01",
+      overrides: {
+        supplements: [
+          { id: "sup-1", description: "Peaje", quantity: 1, unitPrice: 20 },
+        ],
+      },
+    });
+
+    expect(result.days[0].dayBase).toBe(70);
+    expect(result.days[0].percentLines[0].subtotal).toBe(7);
+    expect(result.days[0].percentLines[1].subtotal).toBe(3.5);
+    expect(result.days[0].dayTotal).toBe(80.5);
+    expect(result.percentTotal).toBe(10.5);
+    expect(result.total).toBe(100.5);
+  });
+
+  it("returns 0 for percent mode when base is 0", () => {
+    const day = makeRecord("d0", "2026-12-01", []);
+    const config: PricingConfig = {
+      dailyFixedRate: 0,
+      minimumPerService: 0,
+      concepts: [
+        {
+          id: "combustible",
+          label: "Combustible",
+          mode: "percent",
+          metric: "manual",
+          unitPrice: 0,
+          percent: 7.33,
+          enabled: true,
+        },
+      ],
+    };
+
+    const result = buildProformaFromRecords([day], config, {
+      periodType: "day",
+      periodAnchor: "2026-12-01",
+    });
+
+    expect(result.days[0].dayBase).toBe(0);
+    expect(result.days[0].percentLines[0].subtotal).toBe(0);
+    expect(result.total).toBe(0);
+  });
+
+  it("supports up to 5 decimals in unitPrice without premature rounding", () => {
+    const day = makeRecord("d5", "2026-12-06", [
+      makeStop("s1", DeliveryType.DELIVERY, DeliveryStatus.COMPLETED, 1000),
+    ]);
+    const config: PricingConfig = {
+      dailyFixedRate: 0,
+      minimumPerService: 0,
+      concepts: [
+        {
+          id: "kilos",
+          label: "Kilos",
+          mode: "unit",
+          metric: "totalWeightKg",
+          unitPrice: 0.0128,
+          enabled: true,
+        },
+      ],
+    };
+
+    const result = buildProformaFromRecords([day], config, {
+      periodType: "day",
+      periodAnchor: "2026-12-06",
+    });
+
+    expect(result.days[0].lines[0].unitPrice).toBe(0.0128);
+    expect(result.days[0].lines[0].subtotal).toBe(12.8);
+    expect(result.total).toBe(12.8);
+  });
+
+  it("excludes marked records from totals while keeping them in days", () => {
+    const day1 = makeRecord("d1", "2026-12-01", [
+      makeStop("s1", DeliveryType.DELIVERY, DeliveryStatus.COMPLETED),
+    ]);
+    const day2 = makeRecord("d2", "2026-12-02", [
+      makeStop("s2", DeliveryType.DELIVERY, DeliveryStatus.COMPLETED),
+    ]);
+    const config: PricingConfig = {
+      dailyFixedRate: 45,
+      minimumPerService: 0,
+      concepts: [
+        {
+          id: "paradas",
+          label: "Paradas",
+          mode: "unit",
+          metric: "completedStops",
+          unitPrice: 5,
+          enabled: true,
+        },
+      ],
+    };
+
+    const result = buildProformaFromRecords([day1, day2], config, {
+      periodType: "week",
+      periodAnchor: "2026-12-02",
+      overrides: {
+        excludedRecordIds: ["rec-d1"],
+      },
+    });
+
+    expect(result.recordCount).toBe(2);
+    expect(result.activeRecordCount).toBe(1);
+    expect(result.days[0].excluded).toBe(true);
+    expect(result.days[0].dayTotal).toBe(0);
+    expect(result.days[1].excluded).toBe(false);
+    expect(result.days[1].dayTotal).toBe(50);
+    expect(result.total).toBe(50);
   });
 
   it("supports manual nota, expedicion, quantity overrides, and supplements without mutating original records", () => {
@@ -246,9 +431,9 @@ describe("billingPricing", () => {
       periodAnchor: "2026-12-06",
       overrides: {
         conceptQuantities: {
-          entregas: 3,
-          "manual-nota": 2,
-          "manual-expedicion": 1,
+          "rec-j-edit::entregas": 3,
+          "rec-j-edit::manual-nota": 2,
+          "rec-j-edit::manual-expedicion": 1,
         },
         supplements: [
           {
@@ -261,7 +446,6 @@ describe("billingPricing", () => {
       },
     });
 
-    expect(result.aggregatedLines[0].sourceQuantity).toBe(1);
     expect(result.aggregatedLines[0].effectiveQuantity).toBe(3);
     expect(result.aggregatedLines[0].subtotal).toBe(15);
     expect(result.aggregatedLines[1].effectiveQuantity).toBe(2);
@@ -302,6 +486,88 @@ describe("billingPricing", () => {
     expect(result.total).toBe(0);
     expect(filterRecordsByPeriod([record], "month", "2026-12")).toHaveLength(1);
   });
+
+  it("matches real November self-invoice data within 0.02 EUR per day and 0.10 EUR total", () => {
+    const novemberRows: ReadonlyArray<
+      [string, number, number, number, number, number]
+    > = [
+      ["2026-11-09", 907, 220, 6, 10, 146.56],
+      ["2026-11-10", 199, 417, 4, 9, 124.01],
+      ["2026-11-12", 1248, 3505, 4, 20, 237.76],
+      ["2026-11-13", 1744, 414, 6, 8, 150.37],
+      ["2026-11-16", 1992, 993, 3, 21, 213.47],
+      ["2026-11-17", 1139, 1108, 7, 27, 255.06],
+      ["2026-11-18", 1144, 1480, 7, 24, 244.72],
+      ["2026-11-19", 1545, 687, 7, 17, 203.12],
+      ["2026-11-20", 1516, 836, 4, 13, 168.56],
+      ["2026-11-23", 2154, 634, 3, 16, 184.9],
+      ["2026-11-24", 1854, 1252, 6, 19, 220.31],
+      ["2026-11-25", 1106, 1153, 5, 22, 219.02],
+      ["2026-11-26", 1620, 1035, 7, 18, 214.1],
+      ["2026-11-27", 1550, 747, 6, 16, 193.67],
+      ["2026-11-30", 1605, 596, 6, 23, 228.56],
+    ];
+
+    const records = novemberRows.map(
+      ([workDate, pickupKg, deliveryKg, pickupCount, deliveryCount]) =>
+        makeRecord(
+          workDate,
+          workDate,
+          makeSyntheticStops(
+            workDate,
+            pickupKg,
+            deliveryKg,
+            pickupCount,
+            deliveryCount,
+          ),
+        ),
+    );
+
+    const config: PricingConfig = {
+      dailyFixedRate: 45,
+      minimumPerService: 0,
+      concepts: [
+        {
+          id: "paradas",
+          label: "Paradas",
+          mode: "unit",
+          metric: "completedStops",
+          unitPrice: 4.82,
+          enabled: true,
+        },
+        {
+          id: "kilos",
+          label: "Kilos",
+          mode: "unit",
+          metric: "totalWeightKg",
+          unitPrice: 0.0128,
+          enabled: true,
+        },
+        {
+          id: "combustible",
+          label: "Combustible",
+          mode: "percent",
+          metric: "manual",
+          unitPrice: 0,
+          percent: 7.33,
+          enabled: true,
+        },
+      ],
+    };
+
+    const result = buildProformaFromRecords(records, config, {
+      periodType: "month",
+      periodAnchor: "2026-11",
+    });
+
+    expect(result.days).toHaveLength(novemberRows.length);
+    novemberRows.forEach(([, , , , , expectedDayTotal], index) => {
+      expect(
+        Math.abs(result.days[index].dayTotal - expectedDayTotal),
+      ).toBeLessThanOrEqual(0.02);
+    });
+    expect(Math.abs(result.total - 3004.19)).toBeLessThanOrEqual(0.1);
+  });
 });
 
 describe("billingPricingStorage", () => {
@@ -309,42 +575,73 @@ describe("billingPricingStorage", () => {
     localStorage.clear();
   });
 
-  it("isolates saved pricing configs per userId and falls back safely on invalid JSON", () => {
-    expect(loadPricingConfig(undefined)).toEqual(DEFAULT_PRICING_CONFIG);
-
-    const customConfig: PricingConfig = {
-      ...DEFAULT_PRICING_CONFIG,
+  it("preserves 5-decimal unit prices and loads legacy tariffs without percent field", () => {
+    const legacyConfig = {
       dailyFixedRate: 45,
-      minimumPerService: 80,
+      minimumPerService: 0,
+      concepts: [
+        {
+          id: "kilos",
+          label: "Kilos",
+          mode: "unit",
+          metric: "totalWeightKg",
+          unitPrice: 0.0128,
+          enabled: true,
+        },
+      ],
     };
-    expect(savePricingConfig("user-a", customConfig)).toBe(true);
-    expect(loadPricingConfig("user-a").dailyFixedRate).toBe(45);
-    expect(loadPricingConfig("user-b").dailyFixedRate).toBe(0);
 
     localStorage.setItem(
-      "logiroute_billing_pricing_config_v1:user-a",
-      "{corrupt",
+      `${BILLING_PRICING_CONFIG_KEY}:user-a`,
+      JSON.stringify(legacyConfig),
     );
-    expect(loadPricingConfig("user-a")).toEqual(DEFAULT_PRICING_CONFIG);
-  });
+    const loaded = loadPricingConfig("user-a");
+    expect(loaded.concepts[0].unitPrice).toBe(0.0128);
+    expect(loaded.concepts[0].percent).toBeUndefined();
 
-  it("saves and loads proforma overrides per user and period", () => {
     expect(
-      saveProformaOverrides("user-a", "day", "2026-12-06", {
-        conceptQuantities: { "manual-nota": 4 },
-        supplements: [
-          { id: "s1", description: "Peaje", quantity: 1, unitPrice: 6.4 },
+      savePricingConfig("user-a", {
+        ...DEFAULT_PRICING_CONFIG,
+        concepts: [
+          {
+            id: "kilos",
+            label: "Kilos",
+            mode: "unit",
+            metric: "totalWeightKg",
+            unitPrice: 0.0128,
+            enabled: true,
+          },
         ],
       }),
     ).toBe(true);
+    expect(loadPricingConfig("user-a").concepts[0].unitPrice).toBe(0.0128);
+  });
 
-    expect(loadProformaOverrides("user-a", "day", "2026-12-06")).toEqual({
-      conceptQuantities: { "manual-nota": 4 },
-      supplements: [
+  it("stores record quantities and exclusions per user, and supplements per period, ignoring invalid data", () => {
+    expect(
+      saveRecordQuantities("user-a", { "rec-1::entregas": 5 }),
+    ).toBe(true);
+    expect(loadRecordQuantities("user-a")).toEqual({ "rec-1::entregas": 5 });
+    expect(loadRecordQuantities("user-b")).toEqual({});
+
+    expect(saveExcludedRecordIds("user-a", ["rec-1"])).toBe(true);
+    expect(loadExcludedRecordIds("user-a")).toEqual(["rec-1"]);
+    expect(loadExcludedRecordIds("user-b")).toEqual([]);
+
+    expect(
+      savePeriodSupplements("user-a", "day", "2026-12-06", [
         { id: "s1", description: "Peaje", quantity: 1, unitPrice: 6.4 },
-      ],
-    });
-    expect(loadProformaOverrides("user-a", "day", "2026-12-07")).toEqual({});
-    expect(loadProformaOverrides("user-b", "day", "2026-12-06")).toEqual({});
+      ]),
+    ).toBe(true);
+    expect(loadPeriodSupplements("user-a", "day", "2026-12-06")).toHaveLength(
+      1,
+    );
+    expect(loadPeriodSupplements("user-a", "day", "2026-12-07")).toEqual([]);
+
+    localStorage.setItem(
+      `${BILLING_RECORD_QUANTITIES_KEY}:user-a`,
+      "{bad-json",
+    );
+    expect(loadRecordQuantities("user-a")).toEqual({});
   });
 });

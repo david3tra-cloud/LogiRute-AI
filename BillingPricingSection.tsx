@@ -7,14 +7,17 @@ import {
   type PricingConfig,
   type PricingMode,
   type PricingPeriodType,
-  type ProformaOverrides,
   type ProformaSupplement,
 } from "./billingPricing";
 import {
+  loadExcludedRecordIds,
+  loadPeriodSupplements,
   loadPricingConfig,
-  loadProformaOverrides,
+  loadRecordQuantities,
+  saveExcludedRecordIds,
+  savePeriodSupplements,
   savePricingConfig,
-  saveProformaOverrides,
+  saveRecordQuantities,
 } from "./billingPricingStorage";
 import type { BillingRecord } from "./billingSupabaseService";
 
@@ -46,6 +49,7 @@ const MODE_OPTIONS: ReadonlyArray<{
   { value: "unit", label: "Por unidad" },
   { value: "bundle", label: "Precio conjunto" },
   { value: "total", label: "Importe total" },
+  { value: "percent", label: "Porcentaje" },
 ];
 
 const euroFormatter = new Intl.NumberFormat("es-ES", {
@@ -55,7 +59,18 @@ const euroFormatter = new Intl.NumberFormat("es-ES", {
   maximumFractionDigits: 2,
 });
 
+const unitRateFormatter = new Intl.NumberFormat("es-ES", {
+  minimumFractionDigits: 0,
+  maximumFractionDigits: 5,
+});
+
 const formatEuro = (value: number): string => euroFormatter.format(value);
+
+const formatUnitEuro = (value: number): string =>
+  `${unitRateFormatter.format(value)} €`;
+
+const formatPercentValue = (value: number): string =>
+  `${unitRateFormatter.format(value)} %`;
 
 const madridToday = (): string => {
   const parts = new Intl.DateTimeFormat("en-CA", {
@@ -87,15 +102,32 @@ const BillingPricingSection: React.FC<Props> = ({ userId, records }) => {
   );
   const [hasManualAnchor, setHasManualAnchor] = useState(false);
 
+  const [isTariffOpen, setIsTariffOpen] = useState(false);
+  const [isDailyFixedOpen, setIsDailyFixedOpen] = useState(false);
+  const [isMinimumOpen, setIsMinimumOpen] = useState(false);
+  const [isConceptsOpen, setIsConceptsOpen] = useState(false);
+
   const [config, setConfig] = useState<PricingConfig>(() =>
     loadPricingConfig(userId),
   );
-  const [overrides, setOverrides] = useState<ProformaOverrides>(() =>
-    loadProformaOverrides(userId, "day", records[0]?.work_date ?? madridToday()),
+  const [recordQuantities, setRecordQuantities] = useState<
+    Record<string, number>
+  >(() => loadRecordQuantities(userId));
+  const [excludedRecordIds, setExcludedRecordIds] = useState<string[]>(() =>
+    loadExcludedRecordIds(userId),
+  );
+  const [supplements, setSupplements] = useState<ProformaSupplement[]>(() =>
+    loadPeriodSupplements(
+      userId,
+      "day",
+      records[0]?.work_date ?? madridToday(),
+    ),
   );
 
   useEffect(() => {
     setConfig(loadPricingConfig(userId));
+    setRecordQuantities(loadRecordQuantities(userId));
+    setExcludedRecordIds(loadExcludedRecordIds(userId));
   }, [userId]);
 
   useEffect(() => {
@@ -110,7 +142,7 @@ const BillingPricingSection: React.FC<Props> = ({ userId, records }) => {
   }, [records, hasManualAnchor, periodType]);
 
   useEffect(() => {
-    setOverrides(loadProformaOverrides(userId, periodType, periodAnchor));
+    setSupplements(loadPeriodSupplements(userId, periodType, periodAnchor));
   }, [userId, periodType, periodAnchor]);
 
   const updateConfig = (updater: (prev: PricingConfig) => PricingConfig) => {
@@ -121,12 +153,32 @@ const BillingPricingSection: React.FC<Props> = ({ userId, records }) => {
     });
   };
 
-  const updateOverrides = (
-    updater: (prev: ProformaOverrides) => ProformaOverrides,
+  const updateRecordQuantities = (
+    updater: (prev: Record<string, number>) => Record<string, number>,
   ) => {
-    setOverrides((prev) => {
+    setRecordQuantities((prev) => {
       const next = updater(prev);
-      saveProformaOverrides(userId, periodType, periodAnchor, next);
+      saveRecordQuantities(userId, next);
+      return next;
+    });
+  };
+
+  const updateExcludedRecordIds = (
+    updater: (prev: string[]) => string[],
+  ) => {
+    setExcludedRecordIds((prev) => {
+      const next = updater(prev);
+      saveExcludedRecordIds(userId, next);
+      return next;
+    });
+  };
+
+  const updateSupplements = (
+    updater: (prev: ProformaSupplement[]) => ProformaSupplement[],
+  ) => {
+    setSupplements((prev) => {
+      const next = updater(prev);
+      savePeriodSupplements(userId, periodType, periodAnchor, next);
       return next;
     });
   };
@@ -177,6 +229,9 @@ const BillingPricingSection: React.FC<Props> = ({ userId, records }) => {
         } else if (!updated.includedConceptIds) {
           updated.includedConceptIds = [];
         }
+        if (updated.mode === "percent" && updated.percent === undefined) {
+          updated.percent = 0;
+        }
         return updated;
       }),
     }));
@@ -202,20 +257,24 @@ const BillingPricingSection: React.FC<Props> = ({ userId, records }) => {
     }));
   };
 
-  const handleDeleteConcept = (conceptId: string) => {
+  const handleDeleteConcept = (concept: PricingConcept) => {
+    const label = concept.label.trim() || "este concepto";
+    if (!window.confirm(`¿Eliminar el concepto «${label}» de la tarifa?`)) {
+      return;
+    }
     updateConfig((prev) => ({
       ...prev,
       concepts: prev.concepts
-        .filter((concept) => concept.id !== conceptId)
-        .map((concept) =>
-          concept.includedConceptIds
+        .filter((item) => item.id !== concept.id)
+        .map((item) =>
+          item.includedConceptIds
             ? {
-                ...concept,
-                includedConceptIds: concept.includedConceptIds.filter(
-                  (id) => id !== conceptId,
+                ...item,
+                includedConceptIds: item.includedConceptIds.filter(
+                  (id) => id !== concept.id,
                 ),
               }
-            : concept,
+            : item,
         ),
     }));
   };
@@ -226,21 +285,31 @@ const BillingPricingSection: React.FC<Props> = ({ userId, records }) => {
     rawValue: string,
   ) => {
     const qty = parseNonNegativeInput(rawValue);
-    updateOverrides((prev) => ({
+    updateRecordQuantities((prev) => ({
       ...prev,
-      conceptQuantities: {
-        ...(prev.conceptQuantities ?? {}),
-        [`${recordId}::${conceptId}`]: qty,
-      },
+      [`${recordId}::${conceptId}`]: qty,
     }));
   };
 
-  const handleResetFromActivity = () => {
-    updateOverrides((prev) => ({
-      ...prev,
-      conceptQuantities: {},
-      dailyFixedQuantity: undefined,
-    }));
+  const handleResetDay = (recordId: string) => {
+    const prefix = `${recordId}::`;
+    updateRecordQuantities((prev) => {
+      const next: Record<string, number> = {};
+      for (const [key, value] of Object.entries(prev)) {
+        if (!key.startsWith(prefix)) {
+          next[key] = value;
+        }
+      }
+      return next;
+    });
+  };
+
+  const handleToggleExcludeDay = (recordId: string) => {
+    updateExcludedRecordIds((prev) =>
+      prev.includes(recordId)
+        ? prev.filter((id) => id !== recordId)
+        : [...prev, recordId],
+    );
   };
 
   const handleAddSupplement = () => {
@@ -250,31 +319,24 @@ const BillingPricingSection: React.FC<Props> = ({ userId, records }) => {
       quantity: 1,
       unitPrice: 0,
     };
-    updateOverrides((prev) => ({
-      ...prev,
-      supplements: [...(prev.supplements ?? []), nextSupplement],
-    }));
+    updateSupplements((prev) => [...prev, nextSupplement]);
   };
 
   const handleUpdateSupplement = (
     supplementId: string,
     patch: Partial<ProformaSupplement>,
   ) => {
-    updateOverrides((prev) => ({
-      ...prev,
-      supplements: (prev.supplements ?? []).map((item) =>
+    updateSupplements((prev) =>
+      prev.map((item) =>
         item.id === supplementId ? { ...item, ...patch } : item,
       ),
-    }));
+    );
   };
 
   const handleDeleteSupplement = (supplementId: string) => {
-    updateOverrides((prev) => ({
-      ...prev,
-      supplements: (prev.supplements ?? []).filter(
-        (item) => item.id !== supplementId,
-      ),
-    }));
+    updateSupplements((prev) =>
+      prev.filter((item) => item.id !== supplementId),
+    );
   };
 
   const proforma = useMemo(
@@ -282,10 +344,48 @@ const BillingPricingSection: React.FC<Props> = ({ userId, records }) => {
       buildProformaFromRecords(records, config, {
         periodType,
         periodAnchor,
-        overrides,
+        overrides: {
+          conceptQuantities: recordQuantities,
+          excludedRecordIds,
+          supplements,
+        },
       }),
-    [records, config, periodType, periodAnchor, overrides],
+    [
+      records,
+      config,
+      periodType,
+      periodAnchor,
+      recordQuantities,
+      excludedRecordIds,
+      supplements,
+    ],
   );
+
+  const handleClearPeriodDraft = () => {
+    if (
+      !window.confirm(
+        "¿Borrar las cantidades editadas, exclusiones y suplementos de este periodo?",
+      )
+    ) {
+      return;
+    }
+    const periodRecordIds = new Set(proforma.days.map((day) => day.recordId));
+    updateRecordQuantities((prev) => {
+      const next: Record<string, number> = {};
+      for (const [key, value] of Object.entries(prev)) {
+        const sepIndex = key.indexOf("::");
+        const recId = sepIndex >= 0 ? key.slice(0, sepIndex) : "";
+        if (!periodRecordIds.has(recId)) {
+          next[key] = value;
+        }
+      }
+      return next;
+    });
+    updateExcludedRecordIds((prev) =>
+      prev.filter((id) => !periodRecordIds.has(id)),
+    );
+    updateSupplements(() => []);
+  };
 
   const conceptNameById = useMemo(
     () => new Map(config.concepts.map((c) => [c.id, c.label])),
@@ -384,213 +484,9 @@ const BillingPricingSection: React.FC<Props> = ({ userId, records }) => {
           )}
           <span className="text-xs text-slate-500">
             {proforma.periodStart && proforma.periodEnd
-              ? `${proforma.periodStart} a ${proforma.periodEnd} · ${proforma.recordCount} ${proforma.recordCount === 1 ? "jornada" : "jornadas"}`
+              ? `${proforma.periodStart} a ${proforma.periodEnd} · ${proforma.activeRecordCount} de ${proforma.recordCount} ${proforma.recordCount === 1 ? "jornada" : "jornadas"}`
               : "Selecciona un periodo"}
           </span>
-        </div>
-      </section>
-
-      <section
-        aria-label="Configuración de tarifa"
-        className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm"
-      >
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-base font-bold text-slate-900">
-            Tarifa y conceptos
-          </h2>
-          <button
-            type="button"
-            onClick={handleAddConcept}
-            className="rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-bold text-blue-800 hover:bg-blue-100"
-          >
-            + Añadir concepto
-          </button>
-        </div>
-
-        <div className="mt-3 grid gap-3 sm:grid-cols-2">
-          <label className="block text-xs font-bold text-slate-700">
-            Fijo diario (€)
-            <input
-              type="number"
-              min="0"
-              step="0.01"
-              value={config.dailyFixedRate}
-              onChange={(event) =>
-                updateConfig((prev) => ({
-                  ...prev,
-                  dailyFixedRate: parseNonNegativeInput(event.target.value),
-                }))
-              }
-              className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
-            />
-          </label>
-          <label className="block text-xs font-bold text-slate-700">
-            Mínimo por servicio (por día) (€)
-            <input
-              type="number"
-              min="0"
-              step="0.01"
-              value={config.minimumPerService}
-              onChange={(event) =>
-                updateConfig((prev) => ({
-                  ...prev,
-                  minimumPerService: parseNonNegativeInput(event.target.value),
-                }))
-              }
-              className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
-            />
-          </label>
-        </div>
-
-        <div className="mt-4 space-y-2.5">
-          {config.concepts.map((concept) => {
-            const otherConcepts = config.concepts.filter(
-              (other) => other.id !== concept.id,
-            );
-            const displayMode =
-              concept.mode === "weight_tiers" ? "unit" : concept.mode;
-
-            return (
-              <div
-                key={concept.id}
-                className="rounded-lg border border-slate-200 bg-slate-50 p-3"
-              >
-                <div className="grid gap-2 md:grid-cols-[auto_minmax(0,1.4fr)_minmax(0,1fr)_minmax(0,1.2fr)_110px_auto] md:items-end">
-                  <label className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-700 md:pb-2">
-                    <input
-                      type="checkbox"
-                      checked={concept.enabled}
-                      onChange={(event) =>
-                        handleUpdateConcept(concept.id, {
-                          enabled: event.target.checked,
-                        })
-                      }
-                      aria-label={`Activar concepto ${concept.label}`}
-                    />
-                    Activo
-                  </label>
-
-                  <label className="block text-xs font-bold text-slate-700">
-                    Concepto
-                    <input
-                      type="text"
-                      value={concept.label}
-                      onChange={(event) =>
-                        handleUpdateConcept(concept.id, {
-                          label: event.target.value,
-                        })
-                      }
-                      className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm font-normal text-slate-900"
-                    />
-                  </label>
-
-                  <label className="block text-xs font-bold text-slate-700">
-                    Modo
-                    <select
-                      value={displayMode}
-                      onChange={(event) =>
-                        handleUpdateConcept(concept.id, {
-                          mode: event.target.value as Exclude<
-                            PricingMode,
-                            "weight_tiers"
-                          >,
-                        })
-                      }
-                      className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm font-normal text-slate-900"
-                    >
-                      {MODE_OPTIONS.map((option) => (
-                        <option key={option.value} value={option.value}>
-                          {option.label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-
-                  <label className="block text-xs font-bold text-slate-700">
-                    Origen de cantidad
-                    <select
-                      value={concept.metric}
-                      onChange={(event) =>
-                        handleUpdateConcept(concept.id, {
-                          metric: event.target.value as ActivityMetricKey,
-                        })
-                      }
-                      className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm font-normal text-slate-900"
-                    >
-                      {METRIC_OPTIONS.map((option) => (
-                        <option key={option.value} value={option.value}>
-                          {option.label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-
-                  <label className="block text-xs font-bold text-slate-700">
-                    Precio (€)
-                    <input
-                      type="number"
-                      min="0"
-                      step="0.01"
-                      value={concept.unitPrice}
-                      onChange={(event) =>
-                        handleUpdateConcept(concept.id, {
-                          unitPrice: parseNonNegativeInput(event.target.value),
-                        })
-                      }
-                      className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm font-normal text-slate-900"
-                    />
-                  </label>
-
-                  <button
-                    type="button"
-                    onClick={() => handleDeleteConcept(concept.id)}
-                    className="rounded-lg border border-red-200 bg-white px-2.5 py-1.5 text-xs font-bold text-red-700 hover:bg-red-50"
-                  >
-                    Eliminar
-                  </button>
-                </div>
-
-                {displayMode === "bundle" && (
-                  <fieldset className="mt-2.5 rounded-md border border-slate-200 bg-white p-2.5">
-                    <legend className="px-1 text-xs font-bold text-slate-700">
-                      Conceptos incluidos en este precio conjunto
-                    </legend>
-                    {otherConcepts.length === 0 ? (
-                      <p className="text-xs text-slate-500">
-                        Añade otros conceptos para poder incluirlos aquí.
-                      </p>
-                    ) : (
-                      <div className="flex flex-wrap gap-3">
-                        {otherConcepts.map((other) => {
-                          const checked = (
-                            concept.includedConceptIds ?? []
-                          ).includes(other.id);
-                          return (
-                            <label
-                              key={other.id}
-                              className="inline-flex items-center gap-1.5 text-xs text-slate-700"
-                            >
-                              <input
-                                type="checkbox"
-                                checked={checked}
-                                onChange={() =>
-                                  handleToggleBundleInclusion(
-                                    concept.id,
-                                    other.id,
-                                  )
-                                }
-                              />
-                              {other.label || "Sin nombre"}
-                            </label>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </fieldset>
-                )}
-              </div>
-            );
-          })}
         </div>
       </section>
 
@@ -602,13 +498,13 @@ const BillingPricingSection: React.FC<Props> = ({ userId, records }) => {
           <h2 className="text-base font-bold text-slate-900">
             Cálculo de proforma interna
           </h2>
-          {proforma.days.length > 0 && (
+          {(proforma.days.length > 0 || supplements.length > 0) && (
             <button
               type="button"
-              onClick={handleResetFromActivity}
-              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-100"
+              onClick={handleClearPeriodDraft}
+              className="rounded-lg border border-red-200 bg-white px-3 py-1.5 text-xs font-bold text-red-700 hover:bg-red-50"
             >
-              Restablecer desde Actividad
+              Borrar borrador del periodo
             </button>
           )}
         </div>
@@ -622,102 +518,164 @@ const BillingPricingSection: React.FC<Props> = ({ userId, records }) => {
             {proforma.days.map((day) => (
               <article
                 key={day.recordId}
-                className="rounded-xl border border-slate-200 bg-slate-50/70 p-3"
+                className={`rounded-xl border p-3 ${
+                  day.excluded
+                    ? "border-amber-300 bg-amber-50/50 opacity-80"
+                    : "border-slate-200 bg-slate-50/70"
+                }`}
               >
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2">
-                  <h3 className="text-sm font-bold text-slate-900">
-                    Jornada del {formatBillingWorkDate(day.workDate)}
-                  </h3>
-                  <span className="text-sm font-bold text-slate-900">
-                    Total día: {formatEuro(day.dayTotal)}
-                  </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="text-sm font-bold text-slate-900">
+                      Jornada del {formatBillingWorkDate(day.workDate)}
+                    </h3>
+                    {day.excluded && (
+                      <span className="rounded-full bg-amber-200 px-2 py-0.5 text-xs font-bold text-amber-950">
+                        Excluida de la proforma
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {!day.excluded && (
+                      <button
+                        type="button"
+                        onClick={() => handleResetDay(day.recordId)}
+                        className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-bold text-slate-700 hover:bg-slate-100"
+                      >
+                        Restablecer día
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => handleToggleExcludeDay(day.recordId)}
+                      className={`rounded-lg border px-2.5 py-1 text-xs font-bold ${
+                        day.excluded
+                          ? "border-blue-300 bg-white text-blue-800 hover:bg-blue-50"
+                          : "border-amber-300 bg-white text-amber-900 hover:bg-amber-50"
+                      }`}
+                    >
+                      {day.excluded
+                        ? "Incluir en la proforma"
+                        : "Excluir de la proforma"}
+                    </button>
+                    <span className="text-sm font-bold text-slate-900">
+                      Total día: {formatEuro(day.dayTotal)}
+                    </span>
+                  </div>
                 </div>
 
-                {day.lines.length === 0 ? (
-                  <p className="mt-2 text-xs text-slate-600">
-                    No hay conceptos activos en la tarifa.
-                  </p>
-                ) : (
-                  <div className="mt-2 space-y-2">
-                    {day.lines.map((line) => {
-                      const bundleLabel = line.includedByBundleId
-                        ? (conceptNameById.get(line.includedByBundleId) ??
-                          "precio conjunto")
-                        : null;
-                      return (
-                        <div
-                          key={line.conceptId}
-                          className="grid gap-2 rounded-lg border border-slate-200 bg-white p-2.5 sm:grid-cols-[minmax(0,1.5fr)_130px_110px_110px] sm:items-center"
-                        >
-                          <div>
-                            <p className="text-sm font-semibold text-slate-900">
-                              {line.label}
-                            </p>
-                            <p className="text-xs text-slate-500">
-                              Actividad: {line.sourceQuantity}
-                              {bundleLabel
-                                ? ` · Incluido en «${bundleLabel}»`
-                                : ""}
-                            </p>
-                          </div>
+                {!day.excluded && (
+                  <>
+                    {day.lines.length === 0 && day.percentLines.length === 0 ? (
+                      <p className="mt-2 text-xs text-slate-600">
+                        No hay conceptos activos en la tarifa.
+                      </p>
+                    ) : (
+                      <div className="mt-2 space-y-2">
+                        {day.lines.map((line) => {
+                          const bundleLabel = line.includedByBundleId
+                            ? (conceptNameById.get(line.includedByBundleId) ??
+                              "precio conjunto")
+                            : null;
+                          return (
+                            <div
+                              key={line.conceptId}
+                              className="grid gap-2 rounded-lg border border-slate-200 bg-white p-2.5 sm:grid-cols-[minmax(0,1.5fr)_130px_120px_110px] sm:items-center"
+                            >
+                              <div>
+                                <p className="text-sm font-semibold text-slate-900">
+                                  {line.label}
+                                </p>
+                                <p className="text-xs text-slate-500">
+                                  Actividad: {line.sourceQuantity}
+                                  {bundleLabel
+                                    ? ` · Incluido en «${bundleLabel}»`
+                                    : ""}
+                                </p>
+                              </div>
 
-                          <label className="block text-xs font-semibold text-slate-700">
-                            Cantidad
-                            <input
-                              type="number"
-                              min="0"
-                              step="0.01"
-                              aria-label={`Cantidad para ${line.label} (${day.workDate})`}
-                              value={line.effectiveQuantity}
-                              onChange={(event) =>
-                                handleDayQuantityChange(
-                                  day.recordId,
-                                  line.conceptId,
-                                  event.target.value,
-                                )
-                              }
-                              className="mt-1 w-full rounded-lg border border-slate-300 px-2 py-1 text-sm font-normal text-slate-900"
-                            />
-                          </label>
+                              <label className="block text-xs font-semibold text-slate-700">
+                                Cantidad
+                                <input
+                                  type="number"
+                                  min="0"
+                                  step="0.01"
+                                  aria-label={`Cantidad para ${line.label} (${day.workDate})`}
+                                  value={line.effectiveQuantity}
+                                  onChange={(event) =>
+                                    handleDayQuantityChange(
+                                      day.recordId,
+                                      line.conceptId,
+                                      event.target.value,
+                                    )
+                                  }
+                                  className="mt-1 w-full rounded-lg border border-slate-300 px-2 py-1 text-sm font-normal text-slate-900"
+                                />
+                              </label>
 
-                          <div className="text-xs text-slate-600">
-                            <span className="block font-semibold">Tarifa</span>
-                            <span>
-                              {line.mode === "total"
-                                ? `${formatEuro(line.unitPrice)} (total)`
-                                : formatEuro(line.unitPrice)}
+                              <div className="text-xs text-slate-600">
+                                <span className="block font-semibold">
+                                  Tarifa
+                                </span>
+                                <span>
+                                  {line.mode === "total"
+                                    ? `${formatUnitEuro(line.unitPrice)} (total)`
+                                    : formatUnitEuro(line.unitPrice)}
+                                </span>
+                              </div>
+
+                              <div className="text-right text-sm font-bold text-slate-900">
+                                {bundleLabel
+                                  ? "Incluido"
+                                  : formatEuro(line.subtotal)}
+                              </div>
+                            </div>
+                          );
+                        })}
+
+                        {day.percentLines.map((pLine) => (
+                          <div
+                            key={pLine.conceptId}
+                            className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white p-2.5 text-sm"
+                          >
+                            <div>
+                              <span className="font-semibold text-slate-900">
+                                {pLine.label} {formatPercentValue(pLine.percent)}
+                              </span>
+                              <span className="ml-2 text-xs text-slate-500">
+                                (sobre base {formatEuro(pLine.baseAmount)})
+                              </span>
+                            </div>
+                            <span className="font-bold text-slate-900">
+                              {formatEuro(pLine.subtotal)}
                             </span>
                           </div>
+                        ))}
+                      </div>
+                    )}
 
-                          <div className="text-right text-sm font-bold text-slate-900">
-                            {bundleLabel ? "Incluido" : formatEuro(line.subtotal)}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
+                    <dl className="mt-3 grid gap-2 border-t border-slate-200 pt-2 text-xs text-slate-700 sm:grid-cols-3">
+                      <div>
+                        <dt className="font-semibold">Subtotal conceptos</dt>
+                        <dd className="font-bold text-slate-900">
+                          {formatEuro(day.conceptsSubtotal)}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="font-semibold">Ajuste mínimo diario</dt>
+                        <dd className="font-bold text-slate-900">
+                          {formatEuro(day.minimumAdjustment)}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="font-semibold">Fijo diario</dt>
+                        <dd className="font-bold text-slate-900">
+                          {formatEuro(day.dailyFixedSubtotal)}
+                        </dd>
+                      </div>
+                    </dl>
+                  </>
                 )}
-
-                <dl className="mt-3 grid gap-2 border-t border-slate-200 pt-2 text-xs text-slate-700 sm:grid-cols-3">
-                  <div>
-                    <dt className="font-semibold">Subtotal conceptos</dt>
-                    <dd className="font-bold text-slate-900">
-                      {formatEuro(day.conceptsSubtotal)}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt className="font-semibold">Ajuste mínimo diario</dt>
-                    <dd className="font-bold text-slate-900">
-                      {formatEuro(day.minimumAdjustment)}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt className="font-semibold">Fijo diario</dt>
-                    <dd className="font-bold text-slate-900">
-                      {formatEuro(day.dailyFixedSubtotal)}
-                    </dd>
-                  </div>
-                </dl>
               </article>
             ))}
           </div>
@@ -737,13 +695,13 @@ const BillingPricingSection: React.FC<Props> = ({ userId, records }) => {
             </button>
           </div>
 
-          {(overrides.supplements ?? []).length === 0 ? (
+          {supplements.length === 0 ? (
             <p className="mt-2 text-xs text-slate-500">
               Sin suplementos manuales añadidos.
             </p>
           ) : (
             <div className="mt-2 space-y-2">
-              {(overrides.supplements ?? []).map((supplement) => (
+              {supplements.map((supplement) => (
                 <div
                   key={supplement.id}
                   className="grid gap-2 rounded-lg border border-slate-200 bg-slate-50 p-2.5 sm:grid-cols-[minmax(0,1.6fr)_100px_110px_auto] sm:items-end"
@@ -804,7 +762,7 @@ const BillingPricingSection: React.FC<Props> = ({ userId, records }) => {
           )}
         </div>
 
-        <dl className="mt-4 grid gap-3 rounded-xl border border-blue-200 bg-blue-50/70 p-4 sm:grid-cols-2 lg:grid-cols-5">
+        <dl className="mt-4 grid gap-3 rounded-xl border border-blue-200 bg-blue-50/70 p-4 sm:grid-cols-2 lg:grid-cols-6">
           <div>
             <dt className="text-xs font-semibold text-slate-600">Subtotal</dt>
             <dd className="mt-0.5 text-base font-bold text-slate-900">
@@ -825,6 +783,16 @@ const BillingPricingSection: React.FC<Props> = ({ userId, records }) => {
               {formatEuro(proforma.dailyFixedTotal)}
             </dd>
           </div>
+          {proforma.aggregatedPercentLines.map((pLine) => (
+            <div key={pLine.conceptId}>
+              <dt className="text-xs font-semibold text-slate-600">
+                {pLine.label} {formatPercentValue(pLine.percent)}
+              </dt>
+              <dd className="mt-0.5 text-base font-bold text-slate-900">
+                {formatEuro(pLine.subtotal)}
+              </dd>
+            </div>
+          ))}
           <div>
             <dt className="text-xs font-semibold text-slate-600">Suplementos</dt>
             <dd className="mt-0.5 text-base font-bold text-slate-900">
@@ -840,6 +808,311 @@ const BillingPricingSection: React.FC<Props> = ({ userId, records }) => {
             </dd>
           </div>
         </dl>
+      </section>
+
+      <section
+        aria-label="Configuración de tarifa"
+        className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm"
+      >
+        <button
+          type="button"
+          aria-expanded={isTariffOpen}
+          onClick={() => setIsTariffOpen((prev) => !prev)}
+          className="flex w-full items-center justify-between gap-2 text-left"
+        >
+          <span className="text-base font-bold text-slate-900">
+            Tarifa y conceptos
+          </span>
+          <span className="text-xs font-bold text-blue-700">
+            {isTariffOpen ? "Ocultar" : "Configurar"}
+          </span>
+        </button>
+
+        {isTariffOpen && (
+          <div className="mt-4 space-y-3 border-t border-slate-200 pt-3">
+            <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+              <button
+                type="button"
+                aria-expanded={isDailyFixedOpen}
+                onClick={() => setIsDailyFixedOpen((prev) => !prev)}
+                className="flex w-full items-center justify-between text-left text-sm font-bold text-slate-900"
+              >
+                <span>Fijo diario</span>
+                <span className="text-xs text-slate-600">
+                  {formatEuro(config.dailyFixedRate)} ·{" "}
+                  {isDailyFixedOpen ? "Ocultar" : "Editar"}
+                </span>
+              </button>
+              {isDailyFixedOpen && (
+                <div className="mt-3">
+                  <label className="block text-xs font-bold text-slate-700">
+                    Fijo diario (€)
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      value={config.dailyFixedRate}
+                      onChange={(event) =>
+                        updateConfig((prev) => ({
+                          ...prev,
+                          dailyFixedRate: parseNonNegativeInput(
+                            event.target.value,
+                          ),
+                        }))
+                      }
+                      className="mt-1 w-full max-w-xs rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-normal text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                    />
+                  </label>
+                </div>
+              )}
+            </div>
+
+            <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+              <button
+                type="button"
+                aria-expanded={isMinimumOpen}
+                onClick={() => setIsMinimumOpen((prev) => !prev)}
+                className="flex w-full items-center justify-between text-left text-sm font-bold text-slate-900"
+              >
+                <span>Mínimo por servicio</span>
+                <span className="text-xs text-slate-600">
+                  {formatEuro(config.minimumPerService)} ·{" "}
+                  {isMinimumOpen ? "Ocultar" : "Editar"}
+                </span>
+              </button>
+              {isMinimumOpen && (
+                <div className="mt-3">
+                  <label className="block text-xs font-bold text-slate-700">
+                    Mínimo por servicio (por día) (€)
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      value={config.minimumPerService}
+                      onChange={(event) =>
+                        updateConfig((prev) => ({
+                          ...prev,
+                          minimumPerService: parseNonNegativeInput(
+                            event.target.value,
+                          ),
+                        }))
+                      }
+                      className="mt-1 w-full max-w-xs rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-normal text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                    />
+                  </label>
+                </div>
+              )}
+            </div>
+
+            <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <button
+                  type="button"
+                  aria-expanded={isConceptsOpen}
+                  onClick={() => setIsConceptsOpen((prev) => !prev)}
+                  className="flex flex-1 items-center justify-between text-left text-sm font-bold text-slate-900"
+                >
+                  <span>Conceptos ({config.concepts.length})</span>
+                  <span className="text-xs text-slate-600">
+                    {isConceptsOpen ? "Ocultar" : "Editar"}
+                  </span>
+                </button>
+                {isConceptsOpen && (
+                  <button
+                    type="button"
+                    onClick={handleAddConcept}
+                    className="rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-bold text-blue-800 hover:bg-blue-100"
+                  >
+                    + Añadir concepto
+                  </button>
+                )}
+              </div>
+
+              {isConceptsOpen && (
+                <div className="mt-3 space-y-2.5">
+                  {config.concepts.map((concept) => {
+                    const otherConcepts = config.concepts.filter(
+                      (other) =>
+                        other.id !== concept.id && other.mode !== "percent",
+                    );
+                    const displayMode =
+                      concept.mode === "weight_tiers" ? "unit" : concept.mode;
+
+                    return (
+                      <div
+                        key={concept.id}
+                        className="rounded-lg border border-slate-200 bg-white p-3"
+                      >
+                        <div className="grid gap-2 md:grid-cols-[auto_minmax(0,1.4fr)_minmax(0,1fr)_minmax(0,1.2fr)_120px_auto] md:items-end">
+                          <label className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-700 md:pb-2">
+                            <input
+                              type="checkbox"
+                              checked={concept.enabled}
+                              onChange={(event) =>
+                                handleUpdateConcept(concept.id, {
+                                  enabled: event.target.checked,
+                                })
+                              }
+                              aria-label={`Activar concepto ${concept.label}`}
+                            />
+                            Activo
+                          </label>
+
+                          <label className="block text-xs font-bold text-slate-700">
+                            Concepto
+                            <input
+                              type="text"
+                              value={concept.label}
+                              onChange={(event) =>
+                                handleUpdateConcept(concept.id, {
+                                  label: event.target.value,
+                                })
+                              }
+                              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm font-normal text-slate-900"
+                            />
+                          </label>
+
+                          <label className="block text-xs font-bold text-slate-700">
+                            Modo
+                            <select
+                              value={displayMode}
+                              onChange={(event) =>
+                                handleUpdateConcept(concept.id, {
+                                  mode: event.target.value as Exclude<
+                                    PricingMode,
+                                    "weight_tiers"
+                                  >,
+                                })
+                              }
+                              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm font-normal text-slate-900"
+                            >
+                              {MODE_OPTIONS.map((option) => (
+                                <option key={option.value} value={option.value}>
+                                  {option.label}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+
+                          {displayMode === "percent" ? (
+                            <label className="block text-xs font-bold text-slate-700">
+                              Porcentaje (%)
+                              <input
+                                type="number"
+                                min="0"
+                                step="0.01"
+                                value={concept.percent ?? 0}
+                                onChange={(event) =>
+                                  handleUpdateConcept(concept.id, {
+                                    percent: parseNonNegativeInput(
+                                      event.target.value,
+                                    ),
+                                  })
+                                }
+                                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm font-normal text-slate-900"
+                              />
+                            </label>
+                          ) : (
+                            <>
+                              <label className="block text-xs font-bold text-slate-700">
+                                Origen de cantidad
+                                <select
+                                  value={concept.metric}
+                                  onChange={(event) =>
+                                    handleUpdateConcept(concept.id, {
+                                      metric: event.target
+                                        .value as ActivityMetricKey,
+                                    })
+                                  }
+                                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm font-normal text-slate-900"
+                                >
+                                  {METRIC_OPTIONS.map((option) => (
+                                    <option
+                                      key={option.value}
+                                      value={option.value}
+                                    >
+                                      {option.label}
+                                    </option>
+                                  ))}
+                                </select>
+                              </label>
+
+                              <label className="block text-xs font-bold text-slate-700">
+                                Precio (€)
+                                <input
+                                  type="number"
+                                  min="0"
+                                  step="0.00001"
+                                  value={concept.unitPrice}
+                                  onChange={(event) =>
+                                    handleUpdateConcept(concept.id, {
+                                      unitPrice: parseNonNegativeInput(
+                                        event.target.value,
+                                      ),
+                                    })
+                                  }
+                                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm font-normal text-slate-900"
+                                />
+                              </label>
+                            </>
+                          )}
+
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteConcept(concept)}
+                            className="rounded-lg border border-red-200 bg-white px-2.5 py-1.5 text-xs font-bold text-red-700 hover:bg-red-50"
+                          >
+                            Eliminar
+                          </button>
+                        </div>
+
+                        {displayMode === "bundle" && (
+                          <fieldset className="mt-2.5 rounded-md border border-slate-200 bg-slate-50 p-2.5">
+                            <legend className="px-1 text-xs font-bold text-slate-700">
+                              Conceptos incluidos en este precio conjunto
+                            </legend>
+                            {otherConcepts.length === 0 ? (
+                              <p className="text-xs text-slate-500">
+                                Añade otros conceptos para poder incluirlos
+                                aquí.
+                              </p>
+                            ) : (
+                              <div className="flex flex-wrap gap-3">
+                                {otherConcepts.map((other) => {
+                                  const checked = (
+                                    concept.includedConceptIds ?? []
+                                  ).includes(other.id);
+                                  return (
+                                    <label
+                                      key={other.id}
+                                      className="inline-flex items-center gap-1.5 text-xs text-slate-700"
+                                    >
+                                      <input
+                                        type="checkbox"
+                                        checked={checked}
+                                        onChange={() =>
+                                          handleToggleBundleInclusion(
+                                            concept.id,
+                                            other.id,
+                                          )
+                                        }
+                                      />
+                                      {other.label || "Sin nombre"}
+                                    </label>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </fieldset>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
       </section>
     </div>
   );

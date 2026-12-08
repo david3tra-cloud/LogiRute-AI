@@ -1,8 +1,8 @@
 import { fireEvent, render, screen } from "@testing-library/react";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import BillingPricingSection from "../BillingPricingSection";
-import { savePricingConfig } from "../billingPricingStorage";
 import { DEFAULT_PRICING_CONFIG } from "../billingPricing";
+import { savePricingConfig } from "../billingPricingStorage";
 import type { BillingRecord } from "../billingSupabaseService";
 import { DeliveryStatus, DeliveryType, type Delivery } from "../types";
 
@@ -10,12 +10,14 @@ const makeStop = (
   id: string,
   type: DeliveryType,
   status: DeliveryStatus,
+  pesoKg?: number,
 ): Delivery => ({
   id,
   recipient: `Destinatario ${id}`,
   address: `Calle ${id}`,
   status,
   type,
+  ...(pesoKg === undefined ? {} : { pesoKg }),
 });
 
 const makeRecord = (
@@ -61,9 +63,10 @@ const makeRecord = (
 describe("BillingPricingSection", () => {
   beforeEach(() => {
     localStorage.clear();
+    vi.restoreAllMocks();
   });
 
-  it("renders disabled CSV upload button and omits IVA, IRPF, emisor, cliente, and PDF button", () => {
+  it("renders disabled CSV upload button, collapsed tariff by default, and omits IVA, IRPF, emisor, cliente, and PDF", () => {
     const { container } = render(
       <BillingPricingSection userId="user-1" records={[]} />,
     );
@@ -71,10 +74,14 @@ describe("BillingPricingSection", () => {
     const csvButton = screen.getByRole("button", {
       name: /Subir tarifa CSV/i,
     });
-    expect(csvButton).toBeTruthy();
     expect((csvButton as HTMLButtonElement).disabled).toBe(true);
     expect(csvButton.getAttribute("aria-disabled")).toBe("true");
     expect(csvButton.textContent).toContain("Próximamente");
+
+    const tariffToggle = screen.getByRole("button", {
+      name: /Tarifa y conceptos/i,
+    });
+    expect(tariffToggle.getAttribute("aria-expanded")).toBe("false");
 
     const text = container.textContent ?? "";
     expect(text).not.toMatch(/\b(IVA|IRPF|emisor|cliente|PDF)\b/i);
@@ -88,42 +95,124 @@ describe("BillingPricingSection", () => {
     ).toBeTruthy();
   });
 
-  it("updates total when editing a quantity without mutating the source record", () => {
+  it("expands tariff sections independently, hides metric/price for percent mode, and confirms concept deletion", () => {
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true);
+
+    render(<BillingPricingSection userId="user-1" records={[]} />);
+
+    fireEvent.click(
+      screen.getByRole("button", { name: /Tarifa y conceptos/i }),
+    );
+    const dailyBtn = screen.getByRole("button", { name: /Fijo diario/i });
+    const minBtn = screen.getByRole("button", {
+      name: /Mínimo por servicio/i,
+    });
+    const conceptsBtn = screen.getByRole("button", { name: /^Conceptos \(\d+\)/ });
+
+    expect(dailyBtn.getAttribute("aria-expanded")).toBe("false");
+    expect(minBtn.getAttribute("aria-expanded")).toBe("false");
+    expect(conceptsBtn.getAttribute("aria-expanded")).toBe("false");
+
+    fireEvent.click(conceptsBtn);
+    expect(conceptsBtn.getAttribute("aria-expanded")).toBe("true");
+
+    const modeSelects = screen.getAllByLabelText("Modo") as HTMLSelectElement[];
+    fireEvent.change(modeSelects[0], { target: { value: "percent" } });
+    expect(screen.getByLabelText("Porcentaje (%)")).toBeTruthy();
+
+    const deleteButtons = screen.getAllByRole("button", { name: "Eliminar" });
+    fireEvent.click(deleteButtons[0]);
+    expect(confirmSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("displays 5-decimal unit price, persists edited quantities across period switches, excludes day, and clears period draft", () => {
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+
     savePricingConfig("user-1", {
       ...DEFAULT_PRICING_CONFIG,
-      dailyFixedRate: 20,
+      dailyFixedRate: 45,
       minimumPerService: 0,
       concepts: [
         {
-          id: "deliveries-completed",
-          label: "Entregas realizadas",
+          id: "kilos",
+          label: "Kilos",
           mode: "unit",
-          metric: "deliveriesCompleted",
-          unitPrice: 10,
+          metric: "totalWeightKg",
+          unitPrice: 0.0128,
+          enabled: true,
+        },
+        {
+          id: "combustible",
+          label: "Combustible",
+          mode: "percent",
+          metric: "manual",
+          unitPrice: 0,
+          percent: 7.33,
           enabled: true,
         },
       ],
     });
 
     const record = makeRecord("j1", "2026-12-06", [
-      makeStop("s1", DeliveryType.DELIVERY, DeliveryStatus.COMPLETED),
+      makeStop("s1", DeliveryType.DELIVERY, DeliveryStatus.COMPLETED, 1000),
     ]);
     const originalSnapshot = JSON.stringify(record);
 
     render(<BillingPricingSection userId="user-1" records={[record]} />);
 
+    expect(screen.getByText("0,0128 €")).toBeTruthy();
+    expect(screen.getAllByText(/Combustible 7,33 %/).length).toBeGreaterThan(0);
+
     const qtyInput = screen.getByLabelText(
-      "Cantidad para Entregas realizadas (2026-12-06)",
+      "Cantidad para Kilos (2026-12-06)",
     ) as HTMLInputElement;
-    expect(qtyInput.value).toBe("1");
+    expect(qtyInput.value).toBe("1000");
 
-    // 1 entrega * 10 € + 20 € fijo diario = 30,00 €
-    expect(screen.getAllByText(/30,00\s*€/).length).toBeGreaterThan(0);
+    fireEvent.change(qtyInput, { target: { value: "2000" } });
+    expect(qtyInput.value).toBe("2000");
 
-    fireEvent.change(qtyInput, { target: { value: "4" } });
+    // Cambiar de Día a Semana y Mes mantiene la cantidad editada
+    fireEvent.click(screen.getByRole("button", { name: "Semana" }));
+    expect(
+      (
+        screen.getByLabelText(
+          "Cantidad para Kilos (2026-12-06)",
+        ) as HTMLInputElement
+      ).value,
+    ).toBe("2000");
 
-    // 4 entregas * 10 € + 20 € fijo diario = 60,00 €
-    expect(screen.getAllByText(/60,00\s*€/).length).toBeGreaterThan(0);
+    fireEvent.click(screen.getByRole("button", { name: "Mes" }));
+    expect(
+      (
+        screen.getByLabelText(
+          "Cantidad para Kilos (2026-12-06)",
+        ) as HTMLInputElement
+      ).value,
+    ).toBe("2000");
+
+    // Excluir jornada deja el total en 0 y es reversible
+    fireEvent.click(
+      screen.getByRole("button", { name: "Excluir de la proforma" }),
+    );
+    expect(screen.getByText("Excluida de la proforma")).toBeTruthy();
+    expect(screen.getAllByText(/0,00\s*€/).length).toBeGreaterThan(0);
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Incluir en la proforma" }),
+    );
+    expect(screen.queryByText("Excluida de la proforma")).toBeNull();
+
+    // Borrar borrador del periodo restablece cantidades a Actividad (1000)
+    fireEvent.click(
+      screen.getByRole("button", { name: "Borrar borrador del periodo" }),
+    );
+    expect(
+      (
+        screen.getByLabelText(
+          "Cantidad para Kilos (2026-12-06)",
+        ) as HTMLInputElement
+      ).value,
+    ).toBe("1000");
     expect(JSON.stringify(record)).toBe(originalSnapshot);
   });
 });

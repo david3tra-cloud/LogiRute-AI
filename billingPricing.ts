@@ -4,7 +4,12 @@ import { aggregateKilometros, aggregatePesos } from "./jornadaMetricas.mjs";
 
 export type PricingPeriodType = "day" | "week" | "month";
 
-export type PricingMode = "unit" | "bundle" | "total" | "weight_tiers";
+export type PricingMode =
+  | "unit"
+  | "bundle"
+  | "total"
+  | "percent"
+  | "weight_tiers";
 
 export type ActivityMetricKey =
   | "deliveriesCompleted"
@@ -36,6 +41,8 @@ export interface PricingConcept {
   mode: PricingMode;
   metric: ActivityMetricKey;
   unitPrice: number;
+  /** Porcentaje (>= 0) cuando mode === "percent". */
+  percent?: number;
   enabled: boolean;
   /** IDs de otros conceptos incluidos cuando mode === "bundle". */
   includedConceptIds?: string[];
@@ -57,11 +64,13 @@ export interface ProformaSupplement {
 }
 
 /**
- * Ediciones manuales de cantidades por jornada (key: `${workDate}::${conceptId}` o `${recordId}::${conceptId}`)
- * o agregadas por concepto (`conceptId`), sin mutar los resúmenes originales.
+ * Ediciones manuales de cantidades por jornada (key: `${recordId}::${conceptId}`)
+ * o agregadas por concepto (`conceptId`), exclusiones de jornadas y suplementos,
+ * sin mutar los resúmenes originales.
  */
 export interface ProformaOverrides {
   conceptQuantities?: Record<string, number>;
+  excludedRecordIds?: string[];
   dailyFixedQuantity?: number;
   supplements?: ProformaSupplement[];
 }
@@ -78,15 +87,27 @@ export interface ProformaLineResult {
   subtotal: number;
 }
 
+export interface ProformaPercentLineResult {
+  conceptId: string;
+  label: string;
+  percent: number;
+  baseAmount: number;
+  subtotal: number;
+}
+
 export interface ProformaDayResult {
   recordId: string;
   workDate: string;
+  excluded: boolean;
   lines: ProformaLineResult[];
+  percentLines: ProformaPercentLineResult[];
   conceptsSubtotal: number;
   minimumApplied: number;
   minimumAdjustment: number;
   dailyFixedQuantity: number;
   dailyFixedSubtotal: number;
+  dayBase: number;
+  percentSubtotal: number;
   dayTotal: number;
 }
 
@@ -100,11 +121,14 @@ export interface ProformaCalculation {
   periodStart: string;
   periodEnd: string;
   recordCount: number;
+  activeRecordCount: number;
   days: ProformaDayResult[];
   aggregatedLines: ProformaLineResult[];
+  aggregatedPercentLines: ProformaPercentLineResult[];
   conceptsSubtotal: number;
   minimumAdjustmentTotal: number;
   dailyFixedTotal: number;
+  percentTotal: number;
   supplements: ProformaSupplementResult[];
   supplementsTotal: number;
   total: number;
@@ -302,7 +326,7 @@ const computeLineSubtotal = (
   if (mode === "unit" || mode === "bundle") {
     return roundCurrency(effectiveQuantity * unitPrice);
   }
-  // weight_tiers: reservado para una fase posterior.
+  // weight_tiers y percent se gestionan fuera de esta función.
   return 0;
 };
 
@@ -318,14 +342,21 @@ export function buildProformaFromRecords(
   const { periodType, periodAnchor, overrides } = options;
   const { start, end } = getPeriodBounds(periodType, periodAnchor);
   const periodRecords = filterRecordsByPeriod(records, periodType, periodAnchor);
+  const excludedSet = new Set(overrides?.excludedRecordIds ?? []);
 
   const enabledConcepts = config.concepts.filter((concept) => concept.enabled);
+  const baseConcepts = enabledConcepts.filter(
+    (concept) => concept.mode !== "percent",
+  );
+  const percentConcepts = enabledConcepts.filter(
+    (concept) => concept.mode === "percent",
+  );
   const dailyFixedRate = roundCurrency(nonNegative(config.dailyFixedRate));
   const minimumPerService = roundCurrency(nonNegative(config.minimumPerService));
 
   // Mapa de concepto incluido -> id del primer bundle activo que lo incluye.
   const bundleInclusionMap = new Map<string, string>();
-  for (const concept of enabledConcepts) {
+  for (const concept of baseConcepts) {
     if (concept.mode !== "bundle" || !Array.isArray(concept.includedConceptIds)) {
       continue;
     }
@@ -337,9 +368,10 @@ export function buildProformaFromRecords(
   }
 
   const days: ProformaDayResult[] = periodRecords.map((record) => {
+    const excluded = excludedSet.has(record.id);
     const metrics = extractRecordMetrics(record);
 
-    const rawLines = enabledConcepts.map((concept) => {
+    const rawLines = baseConcepts.map((concept) => {
       const sourceQuantity =
         concept.mode === "total" ? 1 : nonNegative(metrics[concept.metric]);
       const overridden = resolveConceptOverride(
@@ -358,7 +390,6 @@ export function buildProformaFromRecords(
       };
     });
 
-    // Un bundle solo absorbe sus conceptos incluidos si el propio bundle tiene cantidad > 0.
     const activeBundleIds = new Set(
       rawLines
         .filter(
@@ -375,10 +406,11 @@ export function buildProformaFromRecords(
           candidateBundleId && activeBundleIds.has(candidateBundleId)
             ? candidateBundleId
             : null;
-        const unitPrice = roundCurrency(nonNegative(concept.unitPrice));
-        const subtotal = includedByBundleId
-          ? 0
-          : computeLineSubtotal(concept.mode, effectiveQuantity, unitPrice);
+        const unitPrice = nonNegative(concept.unitPrice);
+        const subtotal =
+          excluded || includedByBundleId
+            ? 0
+            : computeLineSubtotal(concept.mode, effectiveQuantity, unitPrice);
 
         return {
           conceptId: concept.id,
@@ -394,13 +426,43 @@ export function buildProformaFromRecords(
       },
     );
 
+    if (excluded) {
+      const percentLines: ProformaPercentLineResult[] = percentConcepts.map(
+        (concept) => ({
+          conceptId: concept.id,
+          label: concept.label,
+          percent: nonNegative(concept.percent),
+          baseAmount: 0,
+          subtotal: 0,
+        }),
+      );
+      return {
+        recordId: record.id,
+        workDate: record.work_date,
+        excluded: true,
+        lines,
+        percentLines,
+        conceptsSubtotal: 0,
+        minimumApplied: minimumPerService,
+        minimumAdjustment: 0,
+        dailyFixedQuantity: 0,
+        dailyFixedSubtotal: 0,
+        dayBase: 0,
+        percentSubtotal: 0,
+        dayTotal: 0,
+      };
+    }
+
+    // a) Suma de los conceptos del día (unit, bundle, total).
     const conceptsSubtotal = roundCurrency(
       lines.reduce((acc, line) => acc + line.subtotal, 0),
     );
+    // b) Ajuste por mínimo diario (antes del porcentaje).
     const minimumAdjustment =
       minimumPerService > 0 && conceptsSubtotal < minimumPerService
         ? roundCurrency(minimumPerService - conceptsSubtotal)
         : 0;
+    // c) Fijo diario.
     const dailyFixedQuantity =
       overrides?.dailyFixedQuantity !== undefined && periodRecords.length === 1
         ? nonNegative(overrides.dailyFixedQuantity)
@@ -408,25 +470,52 @@ export function buildProformaFromRecords(
     const dailyFixedSubtotal = roundCurrency(
       dailyFixedRate * dailyFixedQuantity,
     );
-    const dayTotal = roundCurrency(
+    // d) Base del día = a + b + c.
+    const dayBase = roundCurrency(
       conceptsSubtotal + minimumAdjustment + dailyFixedSubtotal,
     );
+    // e) Importe de cada concepto porcentaje = base * percent / 100, redondeado a 2 decimales.
+    const percentLines: ProformaPercentLineResult[] = percentConcepts.map(
+      (concept) => {
+        const pct = nonNegative(concept.percent);
+        const subtotal =
+          dayBase === 0 ? 0 : roundCurrency((dayBase * pct) / 100);
+        return {
+          conceptId: concept.id,
+          label: concept.label,
+          percent: pct,
+          baseAmount: dayBase,
+          subtotal,
+        };
+      },
+    );
+    const percentSubtotal = roundCurrency(
+      percentLines.reduce((acc, line) => acc + line.subtotal, 0),
+    );
+    // f) Total del día = base + importes de porcentaje.
+    const dayTotal = roundCurrency(dayBase + percentSubtotal);
 
     return {
       recordId: record.id,
       workDate: record.work_date,
+      excluded: false,
       lines,
+      percentLines,
       conceptsSubtotal,
       minimumApplied: minimumPerService,
       minimumAdjustment,
       dailyFixedQuantity,
       dailyFixedSubtotal,
+      dayBase,
+      percentSubtotal,
       dayTotal,
     };
   });
 
+  const activeDays = days.filter((day) => !day.excluded);
+
   const aggregatedMap = new Map<string, ProformaLineResult>();
-  for (const day of days) {
+  for (const day of activeDays) {
     for (const line of day.lines) {
       const existing = aggregatedMap.get(line.conceptId);
       if (!existing) {
@@ -446,15 +535,34 @@ export function buildProformaFromRecords(
     }
   }
 
+  const aggregatedPercentMap = new Map<string, ProformaPercentLineResult>();
+  for (const day of activeDays) {
+    for (const pLine of day.percentLines) {
+      const existing = aggregatedPercentMap.get(pLine.conceptId);
+      if (!existing) {
+        aggregatedPercentMap.set(pLine.conceptId, { ...pLine });
+      } else {
+        existing.baseAmount = roundCurrency(
+          existing.baseAmount + pLine.baseAmount,
+        );
+        existing.subtotal = roundCurrency(existing.subtotal + pLine.subtotal);
+      }
+    }
+  }
+
   const aggregatedLines = [...aggregatedMap.values()];
+  const aggregatedPercentLines = [...aggregatedPercentMap.values()];
   const conceptsSubtotal = roundCurrency(
-    days.reduce((acc, day) => acc + day.conceptsSubtotal, 0),
+    activeDays.reduce((acc, day) => acc + day.conceptsSubtotal, 0),
   );
   const minimumAdjustmentTotal = roundCurrency(
-    days.reduce((acc, day) => acc + day.minimumAdjustment, 0),
+    activeDays.reduce((acc, day) => acc + day.minimumAdjustment, 0),
   );
   const dailyFixedTotal = roundCurrency(
-    days.reduce((acc, day) => acc + day.dailyFixedSubtotal, 0),
+    activeDays.reduce((acc, day) => acc + day.dailyFixedSubtotal, 0),
+  );
+  const percentTotal = roundCurrency(
+    activeDays.reduce((acc, day) => acc + day.percentSubtotal, 0),
   );
 
   const supplements: ProformaSupplementResult[] = (
@@ -478,6 +586,7 @@ export function buildProformaFromRecords(
     conceptsSubtotal +
       minimumAdjustmentTotal +
       dailyFixedTotal +
+      percentTotal +
       supplementsTotal,
   );
 
@@ -487,11 +596,14 @@ export function buildProformaFromRecords(
     periodStart: start,
     periodEnd: end,
     recordCount: periodRecords.length,
+    activeRecordCount: activeDays.length,
     days,
     aggregatedLines,
+    aggregatedPercentLines,
     conceptsSubtotal,
     minimumAdjustmentTotal,
     dailyFixedTotal,
+    percentTotal,
     supplements,
     supplementsTotal,
     total,
