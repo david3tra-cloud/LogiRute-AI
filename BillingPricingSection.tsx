@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import { formatBillingWorkDate } from "./billingActivity.js";
 import {
   buildProformaFromRecords,
+  DAILY_FIXED_QUANTITY_KEY,
   type ActivityMetricKey,
   type PricingConcept,
   type PricingConfig,
@@ -28,10 +29,7 @@ interface Props {
 
 const METRIC_OPTIONS: ReadonlyArray<{ value: ActivityMetricKey; label: string }> = [
   { value: "deliveriesCompleted", label: "Entregas realizadas" },
-  { value: "deliveriesPlanned", label: "Entregas planificadas" },
   { value: "pickupsCompleted", label: "Recogidas realizadas" },
-  { value: "pickupsPlanned", label: "Recogidas planificadas" },
-  { value: "totalStops", label: "Paradas totales" },
   { value: "completedStops", label: "Paradas completadas" },
   { value: "kilometers", label: "Kilómetros recorridos" },
   { value: "deliveriesWeightKg", label: "Peso entregas realizadas (kg)" },
@@ -41,6 +39,21 @@ const METRIC_OPTIONS: ReadonlyArray<{ value: ActivityMetricKey; label: string }>
   { value: "manual_expedicion", label: "Expedición (cantidad manual)" },
   { value: "manual", label: "Otro concepto manual" },
 ];
+
+const migrateLegacyMetric = (metric: ActivityMetricKey): ActivityMetricKey => {
+  if (metric === "deliveriesPlanned") return "deliveriesCompleted";
+  if (metric === "pickupsPlanned") return "pickupsCompleted";
+  if (metric === "totalStops") return "completedStops";
+  return metric;
+};
+
+const migratePricingConfig = (config: PricingConfig): PricingConfig => ({
+  ...config,
+  concepts: config.concepts.map((concept) => {
+    const metric = migrateLegacyMetric(concept.metric);
+    return metric === concept.metric ? concept : { ...concept, metric };
+  }),
+});
 
 const MODE_OPTIONS: ReadonlyArray<{
   value: Exclude<PricingMode, "weight_tiers">;
@@ -106,9 +119,10 @@ const BillingPricingSection: React.FC<Props> = ({ userId, records }) => {
   const [isDailyFixedOpen, setIsDailyFixedOpen] = useState(false);
   const [isMinimumOpen, setIsMinimumOpen] = useState(false);
   const [isConceptsOpen, setIsConceptsOpen] = useState(false);
+  const [openDayRecords, setOpenDayRecords] = useState<Record<string, boolean>>({});
 
   const [config, setConfig] = useState<PricingConfig>(() =>
-    loadPricingConfig(userId),
+    migratePricingConfig(loadPricingConfig(userId)),
   );
   const [recordQuantities, setRecordQuantities] = useState<
     Record<string, number>
@@ -125,7 +139,9 @@ const BillingPricingSection: React.FC<Props> = ({ userId, records }) => {
   );
 
   useEffect(() => {
-    setConfig(loadPricingConfig(userId));
+    const loadedConfig = migratePricingConfig(loadPricingConfig(userId));
+    setConfig(loadedConfig);
+    savePricingConfig(userId, loadedConfig);
     setRecordQuantities(loadRecordQuantities(userId));
     setExcludedRecordIds(loadExcludedRecordIds(userId));
   }, [userId]);
@@ -392,6 +408,10 @@ const BillingPricingSection: React.FC<Props> = ({ userId, records }) => {
     [config.concepts],
   );
 
+  const setAllDaysOpen = (open: boolean) => {
+    setOpenDayRecords(Object.fromEntries(proforma.days.map((day) => [day.recordId, open])));
+  };
+
   return (
     <div className="space-y-4">
       <header className="flex flex-wrap items-start justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
@@ -515,57 +535,36 @@ const BillingPricingSection: React.FC<Props> = ({ userId, records }) => {
           </p>
         ) : (
           <div className="mt-3 space-y-4">
-            {proforma.days.map((day) => (
+            {proforma.days.length > 1 && <div className="flex justify-end gap-2"><button type="button" onClick={() => setAllDaysOpen(true)} className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-100">Expandir todo</button><button type="button" onClick={() => setAllDaysOpen(false)} className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-100">Contraer todo</button></div>}
+            {proforma.days.map((day, index) => {
+              const isOpen = Object.prototype.hasOwnProperty.call(openDayRecords, day.recordId) ? openDayRecords[day.recordId] : proforma.days.length === 1;
+              return (
               <article
                 key={day.recordId}
                 className={`rounded-xl border p-3 ${
                   day.excluded
                     ? "border-amber-300 bg-amber-50/50 opacity-80"
-                    : "border-slate-200 bg-slate-50/70"
+                    : index % 2 === 0 ? "border-blue-200 bg-blue-50" : "border-slate-200 bg-white"
                 }`}
               >
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2">
+                <button type="button" aria-expanded={isOpen} onClick={() => setOpenDayRecords((prev) => ({ ...prev, [day.recordId]: !isOpen }))} className="flex w-full flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2 text-left">
                   <div className="flex flex-wrap items-center gap-2">
                     <h3 className="text-sm font-bold text-slate-900">
                       Jornada del {formatBillingWorkDate(day.workDate)}
                     </h3>
                     {day.excluded && (
                       <span className="rounded-full bg-amber-200 px-2 py-0.5 text-xs font-bold text-amber-950">
-                        Excluida de la proforma
+                        Eliminada de la proforma
                       </span>
                     )}
                   </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    {!day.excluded && (
-                      <button
-                        type="button"
-                        onClick={() => handleResetDay(day.recordId)}
-                        className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-bold text-slate-700 hover:bg-slate-100"
-                      >
-                        Restablecer día
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => handleToggleExcludeDay(day.recordId)}
-                      className={`rounded-lg border px-2.5 py-1 text-xs font-bold ${
-                        day.excluded
-                          ? "border-blue-300 bg-white text-blue-800 hover:bg-blue-50"
-                          : "border-amber-300 bg-white text-amber-900 hover:bg-amber-50"
-                      }`}
-                    >
-                      {day.excluded
-                        ? "Incluir en la proforma"
-                        : "Excluir de la proforma"}
-                    </button>
-                    <span className="text-sm font-bold text-slate-900">
-                      Total día: {formatEuro(day.dayTotal)}
-                    </span>
-                  </div>
-                </div>
+                  <div><span className="text-sm font-bold text-slate-900">Total día: {formatEuro(day.dayTotal)}</span></div>
+                </button>
 
-                {!day.excluded && (
+                {isOpen && (
                   <>
+                    {!day.excluded && (
+                      <>
                     {day.lines.length === 0 && day.percentLines.length === 0 ? (
                       <p className="mt-2 text-xs text-slate-600">
                         No hay conceptos activos en la tarifa.
@@ -672,12 +671,23 @@ const BillingPricingSection: React.FC<Props> = ({ userId, records }) => {
                         <dd className="font-bold text-slate-900">
                           {formatEuro(day.dailyFixedSubtotal)}
                         </dd>
+                        <label className="block text-xs font-semibold text-slate-700">Fijo diario (días)
+                          <input type="number" min="0" step="0.01" aria-label={`Fijo diario (días) (${day.workDate})`} value={recordQuantities[`${day.recordId}::${DAILY_FIXED_QUANTITY_KEY}`] ?? 1} disabled={config.dailyFixedRate === 0} onChange={(event) => updateRecordQuantities((prev) => ({ ...prev, [`${day.recordId}::${DAILY_FIXED_QUANTITY_KEY}`]: parseNonNegativeInput(event.target.value) }))} className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2 py-1 text-sm font-normal text-slate-900 disabled:bg-slate-100" />
+                        </label>
+                        {config.dailyFixedRate === 0 ? <p className="text-xs text-slate-500">No hay fijo diario configurado en la tarifa</p> : <p className="text-xs text-slate-500">Multiplica el fijo diario de la tarifa (1 = día completo, 0,5 = medio día, 0 = no se cobra)</p>}
                       </div>
                     </dl>
+                      </>
+                    )}
+                    <div className="mt-3 flex flex-wrap items-center gap-2">
+                      <button type="button" onClick={() => handleResetDay(day.recordId)} className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-bold text-slate-700 hover:bg-slate-100">Restablecer día</button>
+                      <button type="button" onClick={() => handleToggleExcludeDay(day.recordId)} className={`rounded-lg border px-2.5 py-1 text-xs font-bold ${day.excluded ? "border-blue-300 bg-white text-blue-800 hover:bg-blue-50" : "border-amber-300 bg-white text-amber-900 hover:bg-amber-50"}`}>{day.excluded ? "Volver a incluir" : "Eliminar de la proforma"}</button>
+                    </div>
                   </>
                 )}
               </article>
-            ))}
+              );
+            })}
           </div>
         )}
 

@@ -4,6 +4,8 @@ import { aggregateKilometros, aggregatePesos } from "./jornadaMetricas.mjs";
 
 export type PricingPeriodType = "day" | "week" | "month";
 
+export const DAILY_FIXED_QUANTITY_KEY = "__daily_fixed__";
+
 export type PricingMode =
   | "unit"
   | "bundle"
@@ -463,10 +465,10 @@ export function buildProformaFromRecords(
         ? roundCurrency(minimumPerService - conceptsSubtotal)
         : 0;
     // c) Fijo diario.
-    const dailyFixedQuantity =
-      overrides?.dailyFixedQuantity !== undefined && periodRecords.length === 1
-        ? nonNegative(overrides.dailyFixedQuantity)
-        : 1;
+    const dailyFixedQuantity = nonNegative(
+      overrides?.conceptQuantities?.[`${record.id}::${DAILY_FIXED_QUANTITY_KEY}`],
+      1,
+    );
     const dailyFixedSubtotal = roundCurrency(
       dailyFixedRate * dailyFixedQuantity,
     );

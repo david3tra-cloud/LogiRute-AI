@@ -1,7 +1,9 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import {
   buildProformaFromRecords,
+  DAILY_FIXED_QUANTITY_KEY,
   DEFAULT_PRICING_CONFIG,
+  extractRecordMetrics,
   filterRecordsByPeriod,
   getPeriodBounds,
   type PricingConfig,
@@ -107,6 +109,39 @@ const makeSyntheticStops = (
 };
 
 describe("billingPricing", () => {
+  it("counts only completed stops when the snapshot completion summary is absent", () => {
+    const record = makeRecord("fallback", "2026-12-02", [
+      makeStop("done-1", DeliveryType.DELIVERY, DeliveryStatus.COMPLETED),
+      makeStop("done-2", DeliveryType.PICKUP, DeliveryStatus.COMPLETED),
+      makeStop("pending", DeliveryType.DELIVERY, DeliveryStatus.PENDING),
+    ]);
+    delete record.snapshot.resumen.completedStops;
+    const metrics = extractRecordMetrics(record);
+    expect(metrics.completedStops).toBe(2);
+    expect(metrics.totalStops).toBe(3);
+  });
+
+  it("applies fractional and zero daily fixed quantities to the day's percent base", () => {
+    const record = makeRecord("fixed", "2026-12-02", []);
+    const config: PricingConfig = {
+      dailyFixedRate: 100,
+      minimumPerService: 0,
+      concepts: [{ id: "fuel", label: "Combustible", mode: "percent", metric: "manual", unitPrice: 0, percent: 10, enabled: true }],
+    };
+    const half = buildProformaFromRecords([record], config, {
+      periodType: "day", periodAnchor: "2026-12-02",
+      overrides: { conceptQuantities: { [`${record.id}::${DAILY_FIXED_QUANTITY_KEY}`]: 0.5 } },
+    });
+    expect(half.days[0].dailyFixedSubtotal).toBe(50);
+    expect(half.days[0].percentLines[0].baseAmount).toBe(50);
+    expect(half.days[0].percentSubtotal).toBe(5);
+    const zero = buildProformaFromRecords([record], config, {
+      periodType: "day", periodAnchor: "2026-12-02",
+      overrides: { conceptQuantities: { [`${record.id}::${DAILY_FIXED_QUANTITY_KEY}`]: 0 } },
+    });
+    expect(zero.days[0].dailyFixedSubtotal).toBe(0);
+  });
+
   it("calculates day, week, and month bounds correctly", () => {
     expect(getPeriodBounds("day", "2026-12-06")).toEqual({
       start: "2026-12-06",
@@ -615,6 +650,22 @@ describe("billingPricingStorage", () => {
       }),
     ).toBe(true);
     expect(loadPricingConfig("user-a").concepts[0].unitPrice).toBe(0.0128);
+  });
+
+  it("isolates pricing configs per user and falls back to defaults for corrupted JSON", () => {
+    expect(
+      savePricingConfig("user-a", {
+        ...DEFAULT_PRICING_CONFIG,
+        dailyFixedRate: 45,
+        minimumPerService: 80,
+      }),
+    ).toBe(true);
+    expect(loadPricingConfig("user-a").dailyFixedRate).toBe(45);
+    expect(loadPricingConfig("user-a").minimumPerService).toBe(80);
+    expect(loadPricingConfig("user-b")).toEqual(DEFAULT_PRICING_CONFIG);
+
+    localStorage.setItem(`${BILLING_PRICING_CONFIG_KEY}:user-a`, "{bad-json");
+    expect(loadPricingConfig("user-a")).toEqual(DEFAULT_PRICING_CONFIG);
   });
 
   it("stores record quantities and exclusions per user, and supplements per period, ignoring invalid data", () => {

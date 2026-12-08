@@ -95,6 +95,94 @@ describe("BillingPricingSection", () => {
     ).toBeTruthy();
   });
 
+  it("collapses multiple days by default and supports per-day and bulk expansion with alternating colors", () => {
+    const records = [
+      makeRecord("j1", "2026-12-02", [
+        makeStop("s1", DeliveryType.DELIVERY, DeliveryStatus.COMPLETED),
+      ]),
+      makeRecord("j2", "2026-12-03", [
+        makeStop("s2", DeliveryType.DELIVERY, DeliveryStatus.COMPLETED),
+      ]),
+    ];
+    const { container } = render(
+      <BillingPricingSection userId="user-1" records={records} />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Semana" }));
+    const dayHeaders = screen.getAllByRole("button", { name: /Jornada del/ });
+    expect(dayHeaders).toHaveLength(2);
+    dayHeaders.forEach((header) => {
+      expect(header.getAttribute("aria-expanded")).toBe("false");
+      expect(header.textContent).toMatch(/Total d.*0,00/);
+    });
+
+    fireEvent.click(dayHeaders[0]);
+    expect(dayHeaders[0].getAttribute("aria-expanded")).toBe("true");
+    expect(
+      screen.getByLabelText("Cantidad para Entregas realizadas (2026-12-02)"),
+    ).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Expandir todo" }));
+    expect(
+      screen.getAllByRole("button", { name: /Jornada del/ }).every(
+        (header) => header.getAttribute("aria-expanded") === "true",
+      ),
+    ).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Contraer todo" }));
+    expect(
+      screen.getAllByRole("button", { name: /Jornada del/ }).every(
+        (header) => header.getAttribute("aria-expanded") === "false",
+      ),
+    ).toBe(true);
+
+    const cards = container.querySelectorAll("article");
+    expect(cards[0].className).toContain("bg-blue-50");
+    expect(cards[1].className).toContain("bg-white");
+  });
+
+  it("edits and restores daily fixed quantity per jornada across period switches", () => {
+    const record = makeRecord("fixed-day", "2026-12-02", []);
+    savePricingConfig("user-1", { ...DEFAULT_PRICING_CONFIG, dailyFixedRate: 45 });
+    render(<BillingPricingSection userId="user-1" records={[record]} />);
+    const field = screen.getByLabelText("Fijo diario (días) (2026-12-02)") as HTMLInputElement;
+    expect(field.value).toBe("1");
+    fireEvent.change(field, { target: { value: "0.5" } });
+    fireEvent.click(screen.getByRole("button", { name: "Semana" }));
+    expect((screen.getByLabelText("Fijo diario (días) (2026-12-02)") as HTMLInputElement).value).toBe("0.5");
+    fireEvent.click(screen.getByRole("button", { name: "Mes" }));
+    expect((screen.getByLabelText("Fijo diario (días) (2026-12-02)") as HTMLInputElement).value).toBe("0.5");
+    fireEvent.click(screen.getByRole("button", { name: "Restablecer día" }));
+    expect((screen.getByLabelText("Fijo diario (días) (2026-12-02)") as HTMLInputElement).value).toBe("1");
+  });
+
+  it("defaults an unconfigured daily fixed quantity to one and disables its field", () => {
+    render(
+      <BillingPricingSection
+        userId="user-1"
+        records={[makeRecord("no-rate", "2026-12-02", [])]}
+      />,
+    );
+    const field = screen.getByLabelText("Fijo diario (días) (2026-12-02)") as HTMLInputElement;
+    expect(field.value).toBe("1");
+    expect(field.disabled).toBe(true);
+    expect(screen.getByText("No hay fijo diario configurado en la tarifa")).toBeTruthy();
+  });
+
+  it("migrates saved totalStops pricing to completedStops when loading the tariff", () => {
+    const record = makeRecord("migrated", "2026-12-02", [
+      makeStop("done-1", DeliveryType.DELIVERY, DeliveryStatus.COMPLETED),
+      makeStop("done-2", DeliveryType.DELIVERY, DeliveryStatus.COMPLETED),
+      makeStop("pending", DeliveryType.DELIVERY, DeliveryStatus.PENDING),
+    ]);
+    savePricingConfig("user-1", {
+      ...DEFAULT_PRICING_CONFIG,
+      concepts: [{ id: "legacy-stops", label: "Paradas", mode: "unit", metric: "totalStops", unitPrice: 3, enabled: true }],
+    });
+    render(<BillingPricingSection userId="user-1" records={[record]} />);
+    expect(screen.getByLabelText("Cantidad para Paradas (2026-12-02)")).toBeTruthy();
+    expect(screen.getByText("Actividad: 2")).toBeTruthy();
+  });
+
   it("expands tariff sections independently, hides metric/price for percent mode, and confirms concept deletion", () => {
     const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true);
 
@@ -192,15 +280,15 @@ describe("BillingPricingSection", () => {
 
     // Excluir jornada deja el total en 0 y es reversible
     fireEvent.click(
-      screen.getByRole("button", { name: "Excluir de la proforma" }),
+      screen.getByRole("button", { name: "Eliminar de la proforma" }),
     );
-    expect(screen.getByText("Excluida de la proforma")).toBeTruthy();
+    expect(screen.getByText("Eliminada de la proforma")).toBeTruthy();
     expect(screen.getAllByText(/0,00\s*€/).length).toBeGreaterThan(0);
 
     fireEvent.click(
-      screen.getByRole("button", { name: "Incluir en la proforma" }),
+      screen.getByRole("button", { name: "Volver a incluir" }),
     );
-    expect(screen.queryByText("Excluida de la proforma")).toBeNull();
+    expect(screen.queryByText("Eliminada de la proforma")).toBeNull();
 
     // Borrar borrador del periodo restablece cantidades a Actividad (1000)
     fireEvent.click(
