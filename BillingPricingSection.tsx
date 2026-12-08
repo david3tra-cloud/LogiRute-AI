@@ -1,5 +1,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { formatBillingWorkDate } from "./billingActivity.js";
+import { buildProformaDocumentModel } from "./billingProformaDocument";
+import { downloadProformaPdf } from "./billingProformaPdf";
 import {
   buildProformaFromRecords,
   DAILY_FIXED_QUANTITY_KEY,
@@ -120,6 +122,7 @@ const BillingPricingSection: React.FC<Props> = ({ userId, records }) => {
   const [isMinimumOpen, setIsMinimumOpen] = useState(false);
   const [isConceptsOpen, setIsConceptsOpen] = useState(false);
   const [openDayRecords, setOpenDayRecords] = useState<Record<string, boolean>>({});
+  const [pdfError, setPdfError] = useState("");
 
   const [config, setConfig] = useState<PricingConfig>(() =>
     migratePricingConfig(loadPricingConfig(userId)),
@@ -377,6 +380,28 @@ const BillingPricingSection: React.FC<Props> = ({ userId, records }) => {
     ],
   );
 
+  const handleDownloadProformaPdf = (recordId?: string) => {
+    setPdfError("");
+    try {
+      const generatedAt = madridToday();
+      const model = buildProformaDocumentModel(
+        proforma,
+        config.dailyFixedRate,
+        generatedAt,
+        recordId,
+      );
+      downloadProformaPdf(
+        model,
+        periodType,
+        proforma.periodStart,
+        periodAnchor,
+        recordId ? proforma.days.find((day) => day.recordId === recordId)?.workDate : undefined,
+      );
+    } catch (error) {
+      setPdfError(error instanceof Error ? error.message : "No se pudo generar el PDF.");
+    }
+  };
+
   const handleClearPeriodDraft = () => {
     if (
       !window.confirm(
@@ -527,7 +552,10 @@ const BillingPricingSection: React.FC<Props> = ({ userId, records }) => {
               Borrar borrador del periodo
             </button>
           )}
+          <button type="button" disabled={proforma.activeRecordCount === 0} onClick={() => handleDownloadProformaPdf()} className="rounded-lg border border-blue-300 bg-white px-3 py-1.5 text-xs font-bold text-blue-800 hover:bg-blue-50 disabled:cursor-not-allowed disabled:opacity-50">Descargar PDF del periodo</button>
         </div>
+
+        {pdfError && <p role="alert" className="mt-2 text-sm text-red-700">{pdfError}</p>}
 
         {proforma.days.length === 0 ? (
           <p className="mt-3 rounded-lg border border-slate-200 bg-slate-50 p-4 text-sm text-slate-600">
@@ -680,6 +708,7 @@ const BillingPricingSection: React.FC<Props> = ({ userId, records }) => {
                       </>
                     )}
                     <div className="mt-3 flex flex-wrap items-center gap-2">
+                      {!day.excluded && <button type="button" onClick={() => handleDownloadProformaPdf(day.recordId)} className="rounded-lg border border-blue-300 bg-white px-2.5 py-1 text-xs font-bold text-blue-800 hover:bg-blue-50">PDF de la jornada</button>}
                       <button type="button" onClick={() => handleResetDay(day.recordId)} className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-bold text-slate-700 hover:bg-slate-100">Restablecer día</button>
                       <button type="button" onClick={() => handleToggleExcludeDay(day.recordId)} className={`rounded-lg border px-2.5 py-1 text-xs font-bold ${day.excluded ? "border-blue-300 bg-white text-blue-800 hover:bg-blue-50" : "border-amber-300 bg-white text-amber-900 hover:bg-amber-50"}`}>{day.excluded ? "Volver a incluir" : "Eliminar de la proforma"}</button>
                     </div>

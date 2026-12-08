@@ -22,6 +22,7 @@ export default defineConfig({
       "tests/billing-activity-*.test.ts",
       "tests/billing-activity-*.test.tsx",
       "tests/billing-pricing.test.ts",
+      "tests/billing-pricing-document.test.ts",
       "tests/billing-pricing-section.test.tsx",
       "tests/home-section.test.tsx",
     ],

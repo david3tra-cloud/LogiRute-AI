@@ -66,7 +66,7 @@ describe("BillingPricingSection", () => {
     vi.restoreAllMocks();
   });
 
-  it("renders disabled CSV upload button, collapsed tariff by default, and omits IVA, IRPF, emisor, cliente, and PDF", () => {
+  it("renders disabled CSV and PDF buttons, collapsed tariff by default, and omits invoice details", () => {
     const { container } = render(
       <BillingPricingSection userId="user-1" records={[]} />,
     );
@@ -84,7 +84,8 @@ describe("BillingPricingSection", () => {
     expect(tariffToggle.getAttribute("aria-expanded")).toBe("false");
 
     const text = container.textContent ?? "";
-    expect(text).not.toMatch(/\b(IVA|IRPF|emisor|cliente|PDF)\b/i);
+    expect(text).not.toMatch(/\b(IVA|IRPF|emisor|cliente)\b/i);
+    expect((screen.getByRole("button", { name: "Descargar PDF del periodo" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
   it("shows the empty period message when there are no records in the selected period", () => {
