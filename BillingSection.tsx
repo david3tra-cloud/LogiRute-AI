@@ -9,6 +9,7 @@ import JornadaDetalle from "./JornadaDetalle";
 import { aggregateKilometros, aggregatePesos } from "./jornadaMetricas.mjs";
 import { downloadBillingActivityPdf } from "./billingActivityPdf";
 import BillingPricingSection from "./BillingPricingSection";
+import type { BillingPricingRemote } from "./billingPricingSupabaseService";
 
 interface Props { userId?: string }
 
@@ -62,6 +63,17 @@ const currentMonth = () => {
 };
 
 const BillingSection: React.FC<Props> = ({ userId }) => {
+  const [billingPricingRemote, setBillingPricingRemote] = useState<BillingPricingRemote>();
+
+  useEffect(() => {
+    if (!import.meta.env.VITE_SUPABASE_URL || !import.meta.env.VITE_SUPABASE_ANON_KEY) return;
+    void Promise.all([
+      import("./lib/supabase"),
+      import("./billingPricingSupabaseService"),
+    ]).then(([{ supabase }, { createBillingPricingRemote }]) => {
+      setBillingPricingRemote(createBillingPricingRemote(supabase));
+    }).catch(() => undefined);
+  }, []);
   const [activeTab, setActiveTab] = useState<"activity" | "economic">("activity");
   const [records, setRecords] = useState<BillingRecord[]>([]);
   const [month, setMonth] = useState(currentMonth);
@@ -441,7 +453,7 @@ const BillingSection: React.FC<Props> = ({ userId }) => {
           </div>
         </>}
       </> : (
-        <BillingPricingSection userId={userId} records={records} />
+        <BillingPricingSection userId={userId} records={records} remote={billingPricingRemote} />
       )}
     </div>
   </div>;

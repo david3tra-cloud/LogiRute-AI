@@ -1,10 +1,11 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { formatBillingWorkDate } from "./billingActivity.js";
 import { buildProformaDocumentModel } from "./billingProformaDocument";
 import { downloadProformaPdf } from "./billingProformaPdf";
 import {
   buildProformaFromRecords,
   DAILY_FIXED_QUANTITY_KEY,
+  getPeriodBounds,
   type ActivityMetricKey,
   type PricingConcept,
   type PricingConfig,
@@ -23,10 +24,23 @@ import {
   saveRecordQuantities,
 } from "./billingPricingStorage";
 import type { BillingRecord } from "./billingSupabaseService";
+import {
+  createDebouncedSaver,
+  shouldApplyRemoteResponse,
+  type BillingPricingRemote,
+  type PeriodDraft,
+} from "./billingPricingSupabaseService";
+import {
+  getLocalSyncUpdatedAt,
+  hasSavedPeriodDraft,
+  hasSavedPricingConfig,
+  markLocalSyncUpdatedAt,
+} from "./billingPricingStorage";
 
 interface Props {
   userId?: string;
   records: readonly BillingRecord[];
+  remote?: BillingPricingRemote;
 }
 
 const METRIC_OPTIONS: ReadonlyArray<{ value: ActivityMetricKey; label: string }> = [
@@ -110,7 +124,7 @@ const parseNonNegativeInput = (raw: string): number => {
 const makeId = (prefix: string): string =>
   `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
 
-const BillingPricingSection: React.FC<Props> = ({ userId, records }) => {
+const BillingPricingSection: React.FC<Props> = ({ userId, records, remote }) => {
   const [periodType, setPeriodType] = useState<PricingPeriodType>("day");
   const [periodAnchor, setPeriodAnchor] = useState<string>(
     () => records[0]?.work_date ?? madridToday(),
@@ -122,6 +136,11 @@ const BillingPricingSection: React.FC<Props> = ({ userId, records }) => {
   const [isMinimumOpen, setIsMinimumOpen] = useState(false);
   const [isConceptsOpen, setIsConceptsOpen] = useState(false);
   const [openDayRecords, setOpenDayRecords] = useState<Record<string, boolean>>({});
+  const [syncWarning, setSyncWarning] = useState(false);
+  const [remoteReady, setRemoteReady] = useState(!remote || !userId);
+  const localEditRevision = useRef(0);
+  const configDirty = useRef(false);
+  const draftDirty = useRef(false);
   const [pdfError, setPdfError] = useState("");
 
   const [config, setConfig] = useState<PricingConfig>(() =>
@@ -140,6 +159,42 @@ const BillingPricingSection: React.FC<Props> = ({ userId, records }) => {
       records[0]?.work_date ?? madridToday(),
     ),
   );
+
+  const syncScope = periodType === "month"
+    ? periodAnchor.slice(0, 7)
+    : periodType === "week"
+      ? getPeriodBounds("week", periodAnchor).start
+      : periodAnchor;
+  const configSaver = useMemo(() => remote && userId
+    ? createDebouncedSaver(async (value: PricingConfig) => {
+        try {
+          const row = await remote.saveConfig(userId, value);
+          markLocalSyncUpdatedAt(userId, "config", row.updatedAt);
+          setSyncWarning(false);
+        } catch {
+          setSyncWarning(true);
+        }
+      })
+    : null, [remote, userId]);
+  const draftSaver = useMemo(() => remote && userId
+    ? createDebouncedSaver(async (value: PeriodDraft) => {
+        try {
+          const row = await remote.saveDraft(userId, periodType, syncScope, value);
+          markLocalSyncUpdatedAt(userId, `draft:${periodType}:${syncScope}`, row.updatedAt);
+          setSyncWarning(false);
+        } catch {
+          setSyncWarning(true);
+        }
+      })
+    : null, [remote, userId, periodType, syncScope]);
+
+  useEffect(() => () => {
+    if (configSaver) void configSaver.flush().catch(() => undefined);
+  }, [configSaver]);
+
+  useEffect(() => () => {
+    if (draftSaver) void draftSaver.flush().catch(() => undefined);
+  }, [draftSaver]);
 
   useEffect(() => {
     const loadedConfig = migratePricingConfig(loadPricingConfig(userId));
@@ -165,6 +220,8 @@ const BillingPricingSection: React.FC<Props> = ({ userId, records }) => {
   }, [userId, periodType, periodAnchor]);
 
   const updateConfig = (updater: (prev: PricingConfig) => PricingConfig) => {
+    localEditRevision.current += 1;
+    configDirty.current = true;
     setConfig((prev) => {
       const next = updater(prev);
       savePricingConfig(userId, next);
@@ -175,6 +232,9 @@ const BillingPricingSection: React.FC<Props> = ({ userId, records }) => {
   const updateRecordQuantities = (
     updater: (prev: Record<string, number>) => Record<string, number>,
   ) => {
+    localEditRevision.current += 1;
+    draftDirty.current = true;
+    if (userId) markLocalSyncUpdatedAt(userId, `draft:${periodType}:${syncScope}`);
     setRecordQuantities((prev) => {
       const next = updater(prev);
       saveRecordQuantities(userId, next);
@@ -185,6 +245,9 @@ const BillingPricingSection: React.FC<Props> = ({ userId, records }) => {
   const updateExcludedRecordIds = (
     updater: (prev: string[]) => string[],
   ) => {
+    localEditRevision.current += 1;
+    draftDirty.current = true;
+    if (userId) markLocalSyncUpdatedAt(userId, `draft:${periodType}:${syncScope}`);
     setExcludedRecordIds((prev) => {
       const next = updater(prev);
       saveExcludedRecordIds(userId, next);
@@ -195,6 +258,9 @@ const BillingPricingSection: React.FC<Props> = ({ userId, records }) => {
   const updateSupplements = (
     updater: (prev: ProformaSupplement[]) => ProformaSupplement[],
   ) => {
+    localEditRevision.current += 1;
+    draftDirty.current = true;
+    if (userId) markLocalSyncUpdatedAt(userId, `draft:${periodType}:${syncScope}`);
     setSupplements((prev) => {
       const next = updater(prev);
       savePeriodSupplements(userId, periodType, periodAnchor, next);
@@ -380,6 +446,114 @@ const BillingPricingSection: React.FC<Props> = ({ userId, records }) => {
     ],
   );
 
+  useEffect(() => {
+    if (!remote || !userId) {
+      setRemoteReady(true);
+      return;
+    }
+    let cancelled = false;
+    const revisionAtRequest = localEditRevision.current;
+    const periodKey = periodType === "month" ? periodAnchor.slice(0, 7) : proforma.periodStart;
+    const recordIds = new Set(proforma.days.map((day) => day.recordId));
+    const localQuantities = Object.fromEntries(Object.entries(recordQuantities).filter(([key]) =>
+      [...recordIds].some((id) => key.startsWith(`${id}::`))));
+    const localExcluded = excludedRecordIds.filter((id) => recordIds.has(id));
+    const localDraft: PeriodDraft = { recordQuantities: localQuantities, excludedRecordIds: localExcluded, supplements };
+
+    setRemoteReady(false);
+    void Promise.allSettled([
+      remote.loadConfig(userId),
+      remote.loadDraft(userId, periodType, periodKey),
+    ]).then(async ([configResult, draftResult]) => {
+      if (cancelled) return;
+      let failed = false;
+      if (configResult.status === "rejected") failed = true;
+      else if (configResult.value) {
+        const remoteRow = configResult.value;
+        const localAt = getLocalSyncUpdatedAt(userId, "config");
+        if (shouldApplyRemoteResponse(revisionAtRequest, localEditRevision.current, localAt, remoteRow.updatedAt)) {
+          const value = remoteRow.value as PricingConfig;
+          setConfig(value);
+          savePricingConfig(userId, value);
+          markLocalSyncUpdatedAt(userId, "config", remoteRow.updatedAt);
+          configDirty.current = false;
+        } else if (revisionAtRequest !== localEditRevision.current || (localAt && Date.parse(localAt) > Date.parse(remoteRow.updatedAt))) {
+          configDirty.current = true;
+        }
+      } else if (hasSavedPricingConfig(userId) && revisionAtRequest === localEditRevision.current) {
+        try {
+          const row = await remote.saveConfig(userId, config);
+          markLocalSyncUpdatedAt(userId, "config", row.updatedAt);
+        } catch { failed = true; }
+      } else if (hasSavedPricingConfig(userId)) {
+        configDirty.current = true;
+      }
+
+      if (cancelled) return;
+      if (draftResult.status === "rejected") failed = true;
+      else if (draftResult.value) {
+        const remoteRow = draftResult.value;
+        const draftTimestamps = [getLocalSyncUpdatedAt(userId, `draft:${periodType}:${periodAnchor}`), getLocalSyncUpdatedAt(userId, `draft:${periodType}:${periodKey}`)].filter((value): value is string => Boolean(value));
+        const localAt = draftTimestamps.sort((a, b) => Date.parse(b) - Date.parse(a))[0] ?? null;
+        if (shouldApplyRemoteResponse(revisionAtRequest, localEditRevision.current, localAt, remoteRow.updatedAt)) {
+          const value = remoteRow.value;
+          setRecordQuantities((prev) => ({
+            ...Object.fromEntries(
+              Object.entries(prev).filter(([key]) =>
+                ![...recordIds].some((id) => key.startsWith(`${id}::`)),
+              ),
+            ),
+            ...value.recordQuantities,
+          }));
+          setExcludedRecordIds((prev) => [...prev.filter((id) => !recordIds.has(id)), ...value.excludedRecordIds]);
+          setSupplements(value.supplements as ProformaSupplement[]);
+          saveRecordQuantities(userId, { ...recordQuantities, ...value.recordQuantities });
+          saveExcludedRecordIds(userId, [...excludedRecordIds.filter((id) => !recordIds.has(id)), ...value.excludedRecordIds]);
+          savePeriodSupplements(userId, periodType, periodAnchor, value.supplements as ProformaSupplement[]);
+          markLocalSyncUpdatedAt(userId, `draft:${periodType}:${periodKey}`, remoteRow.updatedAt);
+          draftDirty.current = false;
+        } else if (revisionAtRequest !== localEditRevision.current || (localAt && Date.parse(localAt) > Date.parse(remoteRow.updatedAt))) {
+          draftDirty.current = true;
+        }
+      } else if (hasSavedPeriodDraft(userId, periodType, periodAnchor, [...recordIds]) &&
+        (Object.keys(localQuantities).length > 0 || localExcluded.length > 0 || supplements.length > 0)) {
+        if (revisionAtRequest !== localEditRevision.current) {
+          draftDirty.current = true;
+        } else {
+          try {
+            const row = await remote.saveDraft(userId, periodType, periodKey, localDraft);
+            markLocalSyncUpdatedAt(userId, `draft:${periodType}:${periodKey}`, row.updatedAt);
+          } catch { failed = true; }
+        }
+      }
+      if (cancelled) return;
+      setSyncWarning(failed);
+      setRemoteReady(true);
+    });
+    return () => { cancelled = true; };
+  }, [remote, userId, periodType, periodAnchor]);
+
+  useEffect(() => {
+    if (!remoteReady) return;
+    if (configDirty.current && configSaver) {
+      configSaver.schedule(config);
+      configDirty.current = false;
+    }
+  }, [remoteReady, config, configSaver]);
+
+  useEffect(() => {
+    if (!remoteReady || !draftDirty.current || !draftSaver) return;
+    const recordIds = new Set(proforma.days.map((day) => day.recordId));
+    const scopedQuantities = Object.fromEntries(Object.entries(recordQuantities).filter(([key]) =>
+      [...recordIds].some((id) => key.startsWith(`${id}::`))));
+    draftSaver.schedule({
+      recordQuantities: scopedQuantities,
+      excludedRecordIds: excludedRecordIds.filter((id) => recordIds.has(id)),
+      supplements,
+    });
+    draftDirty.current = false;
+  }, [remoteReady, draftSaver, recordQuantities, excludedRecordIds, supplements, proforma.days]);
+
   const handleDownloadProformaPdf = (recordId?: string) => {
     setPdfError("");
     try {
@@ -534,6 +708,8 @@ const BillingPricingSection: React.FC<Props> = ({ userId, records }) => {
           </span>
         </div>
       </section>
+
+      {syncWarning && <p role="status" className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">No se pudo sincronizar con Supabase. Se conservan los datos locales.</p>}
 
       <section
         aria-label="Cálculo de proforma"
