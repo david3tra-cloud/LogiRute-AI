@@ -16,6 +16,61 @@ export const BILLING_EXCLUDED_RECORDS_KEY =
   "logiroute_billing_excluded_records_v1";
 export const BILLING_PERIOD_SUPPLEMENTS_KEY =
   "logiroute_billing_period_supplements_v1";
+const BILLING_LOCAL_SYNC_META_KEY = "logiroute_billing_pricing_sync_v1";
+
+const readSyncMeta = (userId: string): Record<string, string> => {
+  try {
+    const raw = localStorage.getItem(userStorageKey(BILLING_LOCAL_SYNC_META_KEY, userId));
+    const value: unknown = raw ? JSON.parse(raw) : {};
+    return value && typeof value === "object" && !Array.isArray(value)
+      ? value as Record<string, string>
+      : {};
+  } catch {
+    return {};
+  }
+};
+
+export const getLocalSyncUpdatedAt = (userId: string, scope: string): string | null =>
+  readSyncMeta(userId)[scope] ?? null;
+
+export const markLocalSyncUpdatedAt = (userId: string, scope: string, value = new Date().toISOString()): void => {
+  try {
+    const meta = readSyncMeta(userId);
+    meta[scope] = value;
+    localStorage.setItem(userStorageKey(BILLING_LOCAL_SYNC_META_KEY, userId), JSON.stringify(meta));
+  } catch {
+    // The local data itself remains usable if sync metadata cannot be cached.
+  }
+};
+
+export const hasSavedPricingConfig = (userId: string): boolean => {
+  try {
+    return localStorage.getItem(userStorageKey(BILLING_PRICING_CONFIG_KEY, userId)) !== null;
+  } catch {
+    return false;
+  }
+};
+
+export const hasSavedPeriodDraft = (
+  userId: string,
+  periodType: PricingPeriodType,
+  periodAnchor: string,
+  recordIds: readonly string[] = [],
+): boolean => {
+  try {
+    const key = `${periodType}:${periodAnchor}`;
+    const supplements = readSupplementsMap(userId)[key] ?? [];
+    if (supplements.length > 0) return true;
+    const recordIdSet = new Set(recordIds);
+    if (recordIdSet.size === 0) return false;
+    const quantities = loadRecordQuantities(userId);
+    if (Object.keys(quantities).some((quantityKey) =>
+      [...recordIdSet].some((recordId) => quantityKey.startsWith(`${recordId}::`)))) return true;
+    return loadExcludedRecordIds(userId).some((recordId) => recordIdSet.has(recordId));
+  } catch {
+    return false;
+  }
+};
 
 const VALID_MODES: ReadonlySet<PricingMode> = new Set([
   "unit",
@@ -120,6 +175,7 @@ export function savePricingConfig(
       userStorageKey(BILLING_PRICING_CONFIG_KEY, userId),
       JSON.stringify(config),
     );
+    markLocalSyncUpdatedAt(userId, "config");
     return true;
   } catch {
     return false;
@@ -282,6 +338,7 @@ export function savePeriodSupplements(
       userStorageKey(BILLING_PERIOD_SUPPLEMENTS_KEY, userId),
       JSON.stringify(map),
     );
+    markLocalSyncUpdatedAt(userId, `draft:${periodKey(periodType, periodAnchor)}`);
     return true;
   } catch {
     return false;

@@ -1,9 +1,15 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import BillingPricingSection from "../BillingPricingSection";
 import { DEFAULT_PRICING_CONFIG } from "../billingPricing";
 import { savePricingConfig } from "../billingPricingStorage";
+import {
+  createBillingPricingRemote,
+  type BillingPricingRemote,
+} from "../billingPricingSupabaseService";
+import { getLocalSyncUpdatedAt } from "../billingPricingStorage";
 import type { BillingRecord } from "../billingSupabaseService";
+import type { SupabaseClient } from "@supabase/supabase-js";
 import { DeliveryStatus, DeliveryType, type Delivery } from "../types";
 
 const makeStop = (
@@ -94,6 +100,235 @@ describe("BillingPricingSection", () => {
     expect(
       screen.getByText(/No hay jornadas enviadas a Facturación en este periodo/i),
     ).toBeTruthy();
+  });
+
+  it("hydrates an empty local tariff from the real remote row without upserting it", async () => {
+    expect(localStorage.length).toBe(0);
+    const remoteConfig = {
+      ...DEFAULT_PRICING_CONFIG,
+      dailyFixedRate: 68,
+      minimumPerService: 93,
+    };
+    const configQuery = {
+      select: vi.fn().mockReturnThis(),
+      eq: vi.fn().mockReturnThis(),
+      maybeSingle: vi.fn().mockResolvedValue({
+        data: { config: remoteConfig, updated_at: "2026-12-08T10:00:00Z" },
+        error: null,
+      }),
+      upsert: vi.fn().mockReturnThis(),
+      single: vi.fn().mockResolvedValue({
+        data: { config: remoteConfig, updated_at: "2026-12-08T10:00:00Z" },
+        error: null,
+      }),
+    };
+    const draftQuery = {
+      select: vi.fn().mockReturnThis(),
+      eq: vi.fn().mockReturnThis(),
+      maybeSingle: vi.fn().mockResolvedValue({ data: null, error: null }),
+      upsert: vi.fn().mockReturnThis(),
+      single: vi.fn().mockResolvedValue({ data: null, error: null }),
+    };
+    const client = {
+      from: vi.fn((table: string) => table === "billing_pricing_configs" ? configQuery : draftQuery),
+    } as unknown as SupabaseClient;
+    const remote = createBillingPricingRemote(client);
+
+    render(<BillingPricingSection userId="user-1" records={[]} remote={remote} />);
+    await waitFor(() => expect(getLocalSyncUpdatedAt("user-1", "config")).toBe("2026-12-08T10:00:00Z"));
+
+    fireEvent.click(screen.getByRole("button", { name: /Tarifa y conceptos/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Fijo diario/ }));
+    expect((screen.getByLabelText(/Fijo diario/) as HTMLInputElement).value).toBe("68");
+    expect(configQuery.upsert).not.toHaveBeenCalled();
+  });
+
+  it("waits for the first remote read before uploading a local edit", async () => {
+    let resolveConfig!: (row: { value: typeof DEFAULT_PRICING_CONFIG; updatedAt: string } | null) => void;
+    const configResponse = new Promise<{ value: typeof DEFAULT_PRICING_CONFIG; updatedAt: string } | null>((resolve) => {
+      resolveConfig = resolve;
+    });
+    const saveConfig = vi.fn(async (_userId: string, value: unknown) => ({
+      value,
+      updatedAt: "2026-12-08T10:00:00Z",
+    }));
+    const remote: BillingPricingRemote = {
+      loadConfig: vi.fn(() => configResponse),
+      saveConfig,
+      loadDraft: async () => null,
+      saveDraft: async (_userId, _type, _key, value) => ({
+        value,
+        updatedAt: "2026-12-08T10:00:00Z",
+      }),
+    };
+    const view = render(<BillingPricingSection userId="user-1" records={[]} />);
+    fireEvent.click(screen.getByRole("button", { name: /Tarifa y conceptos/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Fijo diario/ }));
+    fireEvent.change(screen.getByLabelText(/Fijo diario/) as HTMLInputElement, { target: { value: "31" } });
+
+    view.rerender(<BillingPricingSection userId="user-1" records={[]} remote={remote} />);
+    await waitFor(() => expect(remote.loadConfig).toHaveBeenCalledTimes(1));
+    await new Promise((resolve) => setTimeout(resolve, 550));
+    expect(saveConfig).not.toHaveBeenCalled();
+
+    resolveConfig(null);
+    await waitFor(() => expect(saveConfig).toHaveBeenCalledTimes(1));
+    expect(saveConfig.mock.calls[0][1]).toMatchObject({ dailyFixedRate: 31 });
+  });
+
+  it("does not upload the default tariff when remote and local storage are empty", async () => {
+    const saveConfig = vi.fn(async (_userId: string, value: unknown) => ({
+      value,
+      updatedAt: "2026-12-08T10:00:00Z",
+    }));
+    const remote: BillingPricingRemote = {
+      loadConfig: async () => null,
+      saveConfig,
+      loadDraft: async () => null,
+      saveDraft: async (_userId, _type, _key, value) => ({
+        value,
+        updatedAt: "2026-12-08T10:00:00Z",
+      }),
+    };
+
+    render(<BillingPricingSection userId="user-1" records={[]} remote={remote} />);
+    await new Promise((resolve) => setTimeout(resolve, 600));
+
+    expect(saveConfig).not.toHaveBeenCalled();
+    expect(localStorage.length).toBe(0);
+  });
+
+  it("keeps local data and shows a notice when the remote billing tables are missing", async () => {
+    savePricingConfig("user-1", { ...DEFAULT_PRICING_CONFIG, dailyFixedRate: 45 });
+    const remote: BillingPricingRemote = {
+      loadConfig: async () => { throw { code: "42P01", message: "relation does not exist" }; },
+      saveConfig: async (_userId, value) => ({ value, updatedAt: "2026-12-01T00:00:00Z" }),
+      loadDraft: async () => { throw { code: "42P01", message: "relation does not exist" }; },
+      saveDraft: async (_userId, _type, _key, value) => ({ value, updatedAt: "2026-12-01T00:00:00Z" }),
+    };
+    render(<BillingPricingSection userId="user-1" records={[]} remote={remote} />);
+    await waitFor(() => expect(screen.getByRole("status").textContent).toMatch(/Se conservan los datos locales/));
+    expect(screen.getByText(/No hay jornadas enviadas/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /Tarifa y conceptos/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Fijo diario/ }));
+    expect((screen.getByLabelText(/Fijo diario/ ) as HTMLInputElement).value).toBe("45");
+  });
+
+  it("does not replace a local edit with a late remote draft response", async () => {
+    let resolveDraft!: (value: { value: { recordQuantities: Record<string, number>; excludedRecordIds: string[]; supplements: unknown[] }; updatedAt: string } | null) => void;
+    const draftResponse = new Promise((resolve) => { resolveDraft = resolve; });
+    const remote: BillingPricingRemote = {
+      loadConfig: async () => null,
+      saveConfig: async (_userId, value) => ({ value, updatedAt: "2026-12-01T00:00:00Z" }),
+      loadDraft: async () => draftResponse,
+      saveDraft: async (_userId, _type, _key, value) => ({ value, updatedAt: "2026-12-01T00:00:00Z" }),
+    };
+    const record = makeRecord("late", "2026-12-02", [
+      makeStop("stop-late", DeliveryType.DELIVERY, DeliveryStatus.COMPLETED),
+    ]);
+    render(<BillingPricingSection userId="user-1" records={[record]} remote={remote} />);
+    const localInput = screen.getByLabelText("Cantidad para Entregas realizadas (2026-12-02)") as HTMLInputElement;
+    fireEvent.change(localInput, { target: { value: "7" } });
+    resolveDraft({ value: { recordQuantities: { "rec-late::deliveries-completed": 2 }, excludedRecordIds: [], supplements: [] }, updatedAt: "2026-12-08T10:00:00Z" });
+    await waitFor(() => expect(localInput.value).toBe("7"));
+  });
+
+  it("migrates a local tariff once when no remote tariff exists", async () => {
+    savePricingConfig("user-1", { ...DEFAULT_PRICING_CONFIG, dailyFixedRate: 45 });
+    const saveConfig = vi.fn(async (_userId: string, value: unknown) => ({ value, updatedAt: "2026-12-01T10:00:00Z" }));
+    const remote: BillingPricingRemote = {
+      loadConfig: async () => null,
+      saveConfig,
+      loadDraft: async () => null,
+      saveDraft: async (_userId, _type, _key, value) => ({ value, updatedAt: "2026-12-01T10:00:00Z" }),
+    };
+    render(<BillingPricingSection userId="user-1" records={[]} remote={remote} />);
+    await waitFor(() => expect(saveConfig).toHaveBeenCalledTimes(1));
+    expect(saveConfig.mock.calls[0][1]).toMatchObject({ dailyFixedRate: 45 });
+  });
+
+  it("records the server updated_at after a remote migration save", async () => {
+    savePricingConfig("user-1", { ...DEFAULT_PRICING_CONFIG, dailyFixedRate: 45 });
+    const serverUpdatedAt = "2026-12-01T10:15:30.000Z";
+    const remote: BillingPricingRemote = {
+      loadConfig: async () => null,
+      saveConfig: async (_userId, value) => ({ value, updatedAt: serverUpdatedAt }),
+      loadDraft: async () => null,
+      saveDraft: async (_userId, _type, _key, value) => ({ value, updatedAt: serverUpdatedAt }),
+    };
+    render(<BillingPricingSection userId="user-1" records={[]} remote={remote} />);
+    await waitFor(() => expect(getLocalSyncUpdatedAt("user-1", "config")).toBe(serverUpdatedAt));
+  });
+
+  it("records the server updated_at after a debounced draft save", async () => {
+    const serverUpdatedAt = "2099-12-31T23:59:59.000Z";
+    const remote: BillingPricingRemote = {
+      loadConfig: async () => ({ value: DEFAULT_PRICING_CONFIG, updatedAt: "2026-12-01T00:00:00Z" }),
+      saveConfig: async (_userId, value) => ({ value, updatedAt: "2026-12-01T00:00:00Z" }),
+      loadDraft: async () => null,
+      saveDraft: async (_userId, _type, _key, value) => ({ value, updatedAt: serverUpdatedAt }),
+    };
+    const record = makeRecord("server-time", "2026-12-02", [
+      makeStop("stop-server-time", DeliveryType.DELIVERY, DeliveryStatus.COMPLETED),
+    ]);
+    render(<BillingPricingSection userId="user-1" records={[record]} remote={remote} />);
+    await waitFor(() => expect(getLocalSyncUpdatedAt("user-1", "config")).toBe("2026-12-01T00:00:00Z"));
+    fireEvent.change(screen.getByLabelText("Cantidad para Entregas realizadas (2026-12-02)"), { target: { value: "6" } });
+    await waitFor(() => expect(getLocalSyncUpdatedAt("user-1", "draft:day:2026-12-02")).toBe(serverUpdatedAt));
+  });
+
+  it("flushes a pending draft save when changing periods", async () => {
+    const remote: BillingPricingRemote = {
+      loadConfig: async () => ({ value: DEFAULT_PRICING_CONFIG, updatedAt: "2026-12-01T00:00:00Z" }),
+      saveConfig: async (_userId, value) => ({ value, updatedAt: "2026-12-01T00:00:00Z" }),
+      loadDraft: async () => null,
+      saveDraft: vi.fn(async (_userId, _type, _key, value) => ({ value, updatedAt: "2026-12-01T00:00:00Z" })),
+    };
+    const record = makeRecord("flush", "2026-12-02", [
+      makeStop("stop-flush", DeliveryType.DELIVERY, DeliveryStatus.COMPLETED),
+    ]);
+    render(<BillingPricingSection userId="user-1" records={[record]} remote={remote} />);
+    await waitFor(() => expect(getLocalSyncUpdatedAt("user-1", "config")).toBe("2026-12-01T00:00:00Z"));
+    await waitFor(() => expect(screen.getByLabelText("Cantidad para Entregas realizadas (2026-12-02)")).toBeTruthy());
+    fireEvent.change(screen.getByLabelText("Cantidad para Entregas realizadas (2026-12-02)"), { target: { value: "9" } });
+    fireEvent.click(screen.getByRole("button", { name: "Semana" }));
+    await waitFor(() => expect(remote.saveDraft).toHaveBeenCalledWith(
+      "user-1", "day", "2026-12-02", expect.objectContaining({ recordQuantities: { "rec-flush::deliveries-completed": 9 } }),
+    ));
+  });
+
+  it("flushes a pending draft save when unmounting", async () => {
+    const remote: BillingPricingRemote = {
+      loadConfig: async () => ({ value: DEFAULT_PRICING_CONFIG, updatedAt: "2026-12-01T00:00:00Z" }),
+      saveConfig: async (_userId, value) => ({ value, updatedAt: "2026-12-01T00:00:00Z" }),
+      loadDraft: async () => null,
+      saveDraft: vi.fn(async (_userId, _type, _key, value) => ({ value, updatedAt: "2026-12-01T00:00:00Z" })),
+    };
+    const record = makeRecord("unmount", "2026-12-02", [
+      makeStop("stop-unmount", DeliveryType.DELIVERY, DeliveryStatus.COMPLETED),
+    ]);
+    const view = render(<BillingPricingSection userId="user-1" records={[record]} remote={remote} />);
+    await waitFor(() => expect(getLocalSyncUpdatedAt("user-1", "config")).toBe("2026-12-01T00:00:00Z"));
+    fireEvent.change(screen.getByLabelText("Cantidad para Entregas realizadas (2026-12-02)"), { target: { value: "8" } });
+    view.unmount();
+    await waitFor(() => expect(remote.saveDraft).toHaveBeenCalledWith(
+      "user-1", "day", "2026-12-02", expect.objectContaining({ recordQuantities: { "rec-unmount::deliveries-completed": 8 } }),
+    ));
+  });
+
+  it("skips Supabase synchronization when userId is undefined", async () => {
+    const remote: BillingPricingRemote = {
+      loadConfig: vi.fn(async () => null),
+      saveConfig: vi.fn(async (_userId, value) => ({ value, updatedAt: "2026-12-01T00:00:00Z" })),
+      loadDraft: vi.fn(async () => null),
+      saveDraft: vi.fn(async (_userId, _type, _key, value) => ({ value, updatedAt: "2026-12-01T00:00:00Z" })),
+    };
+    render(<BillingPricingSection records={[]} remote={remote} />);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(remote.loadConfig).not.toHaveBeenCalled();
+    expect(remote.loadDraft).not.toHaveBeenCalled();
+    expect(remote.saveConfig).not.toHaveBeenCalled();
+    expect(remote.saveDraft).not.toHaveBeenCalled();
   });
 
   it("collapses multiple days by default and supports per-day and bulk expansion with alternating colors", () => {

@@ -24,6 +24,7 @@ export default defineConfig({
       "tests/billing-pricing.test.ts",
       "tests/billing-pricing-document.test.ts",
       "tests/billing-pricing-section.test.tsx",
+      "tests/billing-pricing-supabase.test.ts",
       "tests/home-section.test.tsx",
     ],
     setupFiles: ["tests/deca-transportista/integration.setup.ts"],
