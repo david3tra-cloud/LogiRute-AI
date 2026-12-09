@@ -5,6 +5,7 @@ import { supabase } from "./lib/supabase";
 import {
   deleteUserEmpresaHabitual,
   getEmpresaRowByIdForUser,
+  getUserEmpresaHabitual,
   insertUserEmpresaHabitual,
   listUserEmpresasHabituales,
   loadUserEmpresaHabitualForDeCA,
@@ -33,6 +34,7 @@ import {
 import DestinatariosManager from "./DestinatariosManager";
 import TransportistasManager from "./TransportistasManager";
 import {
+  getUserTransportistaHabitual,
   loadUserTransportistasWithTombstones,
   mapSupabaseTransportistaHabitualToLocal,
   migrateUserTransportistasHabituales,
@@ -66,6 +68,13 @@ import {
   previewDecasCsv,
   type DecaCsvPreview,
 } from "./decaCsvService";
+import {
+  decaCsvIdentityProfileSnapshotKey,
+  revalidateDeCACsvIdentityGroups,
+  resolveDeCACsvIdentityGroups,
+  resolveDeCACsvRows,
+  type DeCACsvIdentityProfile,
+} from "./decaCsvIdentity";
 import {
   getImageDimensions,
   recognizeDachserRegions,
@@ -1501,6 +1510,12 @@ const DeCASection: React.FC<DeCASectionProps> = ({
   const [decaCsvPreview, setDecaCsvPreview] = useState<DecaCsvPreview | null>(
     null,
   );
+  const [decaCsvIdentityChoices, setDecaCsvIdentityChoices] = useState<
+    Record<string, string>
+  >({});
+  const [decaCsvIdentitySnapshots, setDecaCsvIdentitySnapshots] = useState<
+    Record<string, DeCACsvIdentityProfile>
+  >({});
   const [decaCsvReadError, setDecaCsvReadError] = useState("");
   const [decaCsvImportMessage, setDecaCsvImportMessage] = useState("");
   const [decaCsvImportError, setDecaCsvImportError] = useState("");
@@ -5072,8 +5087,26 @@ const DeCASection: React.FC<DeCASectionProps> = ({
     if (!file) return;
 
     try {
-      setDecaCsvPreview(previewDecasCsv(await file.text(), decas));
+      const preview = previewDecasCsv(await file.text(), decas);
+      const groups = resolveDeCACsvIdentityGroups(
+        preview,
+        companies,
+        transportistas,
+      );
+      const snapshots: Record<string, DeCACsvIdentityProfile> = {};
+      for (const group of groups) {
+        for (const profile of group.candidates) {
+          snapshots[
+            decaCsvIdentityProfileSnapshotKey(group.role, profile.id)
+          ] = profile;
+        }
+      }
+      setDecaCsvIdentityChoices({});
+      setDecaCsvIdentitySnapshots(snapshots);
+      setDecaCsvPreview(preview);
     } catch {
+      setDecaCsvIdentityChoices({});
+      setDecaCsvIdentitySnapshots({});
       setDecaCsvPreview(null);
       setDecaCsvReadError("No se pudo leer el archivo CSV.");
     }
@@ -5090,10 +5123,30 @@ const DeCASection: React.FC<DeCASectionProps> = ({
     URL.revokeObjectURL(url);
   };
 
-  const validCsvDecas =
-    decaCsvPreview?.rows.flatMap((row) =>
-      row.deca && !row.reason ? [row.deca] : [],
-    ) ?? [];
+  const decaCsvIdentityGroups = decaCsvPreview
+    ? resolveDeCACsvIdentityGroups(
+        decaCsvPreview,
+        companies,
+        transportistas,
+        decaCsvIdentityChoices,
+      )
+    : [];
+  const validCsvDecas = decaCsvPreview
+    ? resolveDeCACsvRows(decaCsvPreview, decaCsvIdentityGroups)
+    : [];
+  const resolvedCsvDecasById = new Map(
+    validCsvDecas.map((deca) => [deca.id, deca]),
+  );
+  const resolvedCsvRows =
+    decaCsvPreview?.rows.map((row) => ({
+      ...row,
+      deca: row.deca
+        ? resolvedCsvDecasById.get(row.deca.id) ?? row.deca
+        : undefined,
+    })) ?? [];
+  const unresolvedCsvIdentityGroups = decaCsvIdentityGroups.filter(
+    (group) => group.status !== "resolved",
+  );
   const invalidCsvRows =
     decaCsvPreview?.rows.filter((row) => Boolean(row.reason)) ?? [];
 
@@ -5418,6 +5471,7 @@ const DeCASection: React.FC<DeCASectionProps> = ({
       !decaCsvPreview ||
       decaCsvPreview.headerError ||
       validCsvDecas.length === 0 ||
+      unresolvedCsvIdentityGroups.length > 0 ||
       decaCsvImportInProgressRef.current
     ) {
       return;
@@ -5437,17 +5491,41 @@ const DeCASection: React.FC<DeCASectionProps> = ({
         return;
       }
 
-      const validRows = decaCsvPreview.rows.flatMap((row) =>
-        row.deca && !row.reason
-          ? [{ rowNumber: row.rowNumber, deca: row.deca }]
-          : [],
+      const identityValidationErrors = await revalidateDeCACsvIdentityGroups(
+        decaCsvIdentityGroups,
+        decaCsvIdentitySnapshots,
+        {
+          cargador: async (id) => {
+            const resolvedId = loadEmpresaIdMap(userId)[id] ?? id;
+            const row = await getUserEmpresaHabitual(resolvedId);
+            return row ? mapSupabaseEmpresaHabitualToLocal(row) : null;
+          },
+          transportista: getUserTransportistaHabitual,
+        },
       );
+      if (identityValidationErrors.length > 0) {
+        setDecaCsvImportError(
+          `${identityValidationErrors.join("\n")}\nRevisa las fichas y vuelve a resolver las identidades antes de confirmar la importación.`,
+        );
+        return;
+      }
+
+      const validRows = decaCsvPreview.rows.flatMap((row) => {
+        const resolvedDeca = row.deca
+          ? resolvedCsvDecasById.get(row.deca.id)
+          : undefined;
+        return resolvedDeca && !row.reason
+          ? [{ rowNumber: row.rowNumber, deca: resolvedDeca }]
+          : [];
+      });
       const insertedDecas: DeCA[] = [];
       const failedRows: { rowNumber: number; message: string }[] = [];
 
       for (const row of validRows) {
         try {
-          const inserted = await insertUserDeca(row.deca);
+          const inserted = await insertUserDeca(row.deca, {
+            requireResolvedCargador: true,
+          });
           const reference = { id: inserted.id, userId: inserted.user_id };
           addRemoteDecaReference(DECA_REMOTE_IDS_STORAGE_KEY, reference);
           if (remoteDecaUserIdRef.current === inserted.user_id) {
@@ -5519,6 +5597,8 @@ const DeCASection: React.FC<DeCASectionProps> = ({
 
       setDecaCsvPanelOpen(false);
       setDecaCsvPreview(null);
+      setDecaCsvIdentityChoices({});
+      setDecaCsvIdentitySnapshots({});
       setDecaCsvReadError("");
     } catch (error) {
       console.error("No se pudo confirmar la importación CSV de DeCAs.", error);
@@ -6485,8 +6565,11 @@ const DeCASection: React.FC<DeCASectionProps> = ({
                     son opcionales.
                     Opcionalmente puedes incluir direccion_destino,
                     destinatario_codigo_postal, destinatario_pais,
-                    transportista, matricula y referencia_albaran. Las filas
-                    importadas se crearán como borradores.
+                    transportista, matricula y referencia_albaran. También
+                    puedes añadir cargador_id, cargador_nif,
+                    transportista_id y transportista_nif para resolver fichas
+                    sin cambiar la plantilla actual. Las filas importadas se
+                    crearán como borradores.
                   </p>
                   <p className="mt-2 rounded-lg border border-blue-100 bg-blue-50/70 p-2.5 text-xs text-blue-900">
                     Cada fila válida se importará como un DeCA nuevo. Si vuelves a importar el mismo archivo, se crearán nuevos registros.
@@ -6525,13 +6608,128 @@ const DeCASection: React.FC<DeCASectionProps> = ({
                   <>
                     <p className="text-sm text-slate-600">
                       Filas detectadas: {decaCsvPreview.detectedRows} · válidas:{" "}
-                      {validCsvDecas.length} · con errores:{" "}
+                      {decaCsvPreview.rows.filter(
+                        (row) => row.deca && !row.reason,
+                      ).length} · listas para importar: {validCsvDecas.length} · con errores:{" "}
                       {invalidCsvRows.length}
                     </p>
                     {decaCsvPreview.headerError && (
                       <p role="alert" className="text-sm text-red-700">
                         {decaCsvPreview.headerError}
                       </p>
+                    )}
+                    {unresolvedCsvIdentityGroups.length > 0 && (
+                      <section
+                        aria-label="Resolver fichas de cargadores y transportistas"
+                        className="space-y-3 rounded-lg border border-amber-200 bg-amber-50 p-3"
+                      >
+                        <div>
+                          <h3 className="text-sm font-bold text-amber-950">
+                            Resuelve las fichas antes de importar
+                          </h3>
+                          <p className="mt-1 text-xs text-amber-900">
+                            La selección se aplica a todas las filas del grupo.
+                            No se elige ninguna ficha cuando la coincidencia no
+                            es única o contradice el ID/NIF del CSV.
+                          </p>
+                        </div>
+                        {unresolvedCsvIdentityGroups.map((group) => {
+                          const roleName =
+                            group.role === "cargador"
+                              ? "Cargador"
+                              : "Transportista";
+                          const statusMessage = {
+                            ambiguous:
+                              "Hay varias fichas coincidentes. Elige la correcta.",
+                            contradictory:
+                              "El ID o NIF del CSV contradice las fichas encontradas. Corrige el CSV o la ficha.",
+                            incomplete:
+                              "La ficha coincidente no tiene toda la identificación necesaria.",
+                            missing:
+                              "No hay una ficha coincidente. Crea o corrige la ficha para continuar.",
+                            needs_selection:
+                              "Faltan datos de identidad para elegir automáticamente. Selecciona la ficha una vez para este grupo.",
+                            resolved: "",
+                          }[group.status];
+
+                          return (
+                            <div
+                              key={group.key}
+                              className="grid gap-2 rounded-md border border-amber-200 bg-white p-3 sm:grid-cols-[minmax(0,1fr)_auto]"
+                            >
+                              <div className="min-w-0">
+                                <p className="text-sm font-semibold text-slate-900">
+                                  {roleName}: {group.name || "(sin nombre)"}
+                                  {group.nif ? ` · NIF ${group.nif}` : ""}
+                                </p>
+                                <p className="text-xs text-slate-600">
+                                  Filas {group.rowNumbers.join(", ")} ·{" "}
+                                  {statusMessage}
+                                </p>
+                                {group.selectableCandidates.length > 0 && (
+                                  <label className="mt-2 block">
+                                    <span className="sr-only">
+                                      Elegir ficha de {roleName.toLocaleLowerCase("es-ES")}
+                                    </span>
+                                    <select
+                                      className={inputClass}
+                                      value={decaCsvIdentityChoices[group.key] ?? ""}
+                                      onChange={(event) => {
+                                        const selectedProfile =
+                                          group.selectableCandidates.find(
+                                            (profile) =>
+                                              profile.id === event.target.value,
+                                          );
+                                        if (selectedProfile) {
+                                          const snapshotKey =
+                                            decaCsvIdentityProfileSnapshotKey(
+                                              group.role,
+                                              selectedProfile.id,
+                                            );
+                                          setDecaCsvIdentitySnapshots(
+                                            (current) =>
+                                              current[snapshotKey]
+                                                ? current
+                                                : {
+                                                    ...current,
+                                                    [snapshotKey]:
+                                                      selectedProfile,
+                                                  },
+                                          );
+                                        }
+                                        setDecaCsvIdentityChoices((current) => ({
+                                          ...current,
+                                          [group.key]: event.target.value,
+                                        }));
+                                      }}
+                                    >
+                                      <option value="">Selecciona una ficha...</option>
+                                      {group.selectableCandidates.map((profile) => (
+                                        <option key={profile.id} value={profile.id}>
+                                          {profile.nombre} · NIF {profile.nif} ·{" "}
+                                          {profile.direccion}, {profile.codigoPostal}{" "}
+                                          {profile.ciudad}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  </label>
+                                )}
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  group.role === "cargador"
+                                    ? openCompanyManager()
+                                    : openTransportistaManager()
+                                }
+                                className="min-h-10 self-start rounded-lg border border-slate-300 px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50"
+                              >
+                                Gestionar fichas
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </section>
                     )}
                     {validCsvDecas.length > 0 && (
                       <div className="overflow-x-auto">
@@ -6556,7 +6754,7 @@ const DeCASection: React.FC<DeCASectionProps> = ({
                             </tr>
                           </thead>
                           <tbody>
-                            {decaCsvPreview.rows
+                            {resolvedCsvRows
                               .filter((row) => row.deca && !row.reason)
                               .slice(0, 10)
                               .map((row) => (
@@ -6605,6 +6803,8 @@ const DeCASection: React.FC<DeCASectionProps> = ({
                     onClick={() => {
                       setDecaCsvPanelOpen(false);
                       setDecaCsvPreview(null);
+                      setDecaCsvIdentityChoices({});
+                      setDecaCsvIdentitySnapshots({});
                       setDecaCsvReadError("");
                     }}
                     className="min-h-10 rounded-lg border border-slate-300 px-3 py-2 text-sm font-bold text-slate-700"
@@ -6618,7 +6818,8 @@ const DeCASection: React.FC<DeCASectionProps> = ({
                       decaCsvImporting ||
                       !decaCsvPreview ||
                       Boolean(decaCsvPreview.headerError) ||
-                      validCsvDecas.length === 0
+                      validCsvDecas.length === 0 ||
+                      unresolvedCsvIdentityGroups.length > 0
                     }
                     className="min-h-10 rounded-lg bg-blue-700 px-3 py-2 text-sm font-bold text-white disabled:opacity-50"
                   >

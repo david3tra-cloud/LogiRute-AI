@@ -179,6 +179,30 @@ export async function listUserTransportistasHabituales(): Promise<
   return listRowsForUser(await requireUserId());
 }
 
+export async function getUserTransportistaHabitual(
+  localId: string,
+): Promise<TransportistaHabitual | null> {
+  const userId = await requireUserId();
+  const query = supabase
+    .from("transportistas_habituales")
+    .select(COLUMNS)
+    .eq("user_id", userId)
+    .is("deleted_at", null);
+  const { data, error } = localId.startsWith(REMOTE_ROW_PREFIX)
+    ? await query
+        .eq("id", localId.slice(REMOTE_ROW_PREFIX.length))
+        .maybeSingle()
+    : await query.eq("legacy_id", localId).maybeSingle();
+
+  if (error) {
+    return throwError(
+      "No se pudo revalidar el transportista seleccionado",
+      error.message,
+    );
+  }
+  return data ? mapSupabaseTransportistaHabitualToLocal(data) : null;
+}
+
 export async function loadUserTransportistasWithTombstones(): Promise<{
   activeRows: TransportistaHabitualRow[];
   deletedLocalIds: string[];

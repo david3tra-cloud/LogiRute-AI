@@ -58,9 +58,16 @@ function loadTsModule(relativePath, customMocks = {}) {
 }
 
 const decaCsvService = loadTsModule("decaCsvService.ts");
+const decaCsvIdentity = loadTsModule("decaCsvIdentity.ts");
 const decaSupabaseService = loadTsModule("decaSupabaseService.ts");
 
 const { previewDecasCsv, decaTemplateCsv, DECA_CSV_HEADERS, REQUIRED_DECA_CSV_HEADERS, OPTIONAL_DECA_CSV_HEADERS } = decaCsvService;
+const {
+  decaCsvIdentityProfileSnapshotKey,
+  revalidateDeCACsvIdentityGroups,
+  resolveDeCACsvIdentityGroups,
+  resolveDeCACsvRows,
+} = decaCsvIdentity;
 const { mapSupabaseDecaToLocal } = decaSupabaseService;
 
 console.log("Iniciando pruebas de regresión para importación CSV de DeCAs...\n");
@@ -346,5 +353,280 @@ console.log("Iniciando pruebas de regresión para importación CSV de DeCAs...\n
   console.log("PASS 8: Mapeo bidireccional DeCA <-> Supabase DecaRow verificado para todos los nuevos campos.");
 }
 
-console.log("\nTodas las pruebas de regresión de CSV pasaron satisfactoriamente (11/11).");
+// 12. Identidades opcionales y resolución por grupo con fichas completas
+void (async () => {
+  const identityCsv = [
+    "fecha;cargador;cargador_id;cargador_nif;destinatario;ciudad_destino;mercancia;transportista;transportista_id;transportista_nif",
+    "2026-10-30;Cargador Ágil;loader-1;L-111;Destino 1;Valencia;Cajas;Transporte Norte;carrier-1;T-111",
+    "2026-10-31;CARGADOR AGIL;loader-1;L-111;Destino 2;Madrid;Palets;Transporte Norte;carrier-1;T-111",
+  ].join("\r\n");
+  const preview = previewDecasCsv(identityCsv);
+  assert.equal(preview.headerError, undefined);
+  assert.equal(preview.rows[0].deca.cargadorId, "loader-1");
+  assert.equal(preview.rows[0].deca.transportistaNif, "T-111");
 
+  const company = {
+    id: "loader-1",
+    nombre: "Cargador Ágil",
+    nif: "L-111",
+    direccion: "Calle Uno 1",
+    ciudad: "Valencia",
+    codigoPostal: "46001",
+  };
+  const carrier = {
+    id: "carrier-1",
+    nombre: "Transporte Norte",
+    nif: "T-111",
+    direccion: "Avenida Dos 2",
+    ciudad: "Madrid",
+    codigoPostal: "28001",
+    provincia: "Madrid",
+    pais: "España",
+    telefono: "600000001",
+    email: "info@example.test",
+    notas: "Ficha completa",
+  };
+  const groups = resolveDeCACsvIdentityGroups(preview, [company], [carrier]);
+  assert.equal(groups.length, 2, "Las identidades repetidas se agrupan.");
+  assert.ok(groups.every((group) => group.status === "resolved"));
+  const resolvedRows = resolveDeCACsvRows(preview, groups);
+  assert.equal(resolvedRows.length, 2);
+  assert.equal(resolvedRows[0].cargadorId, company.id);
+  assert.equal(resolvedRows[0].cargadorNif, company.nif);
+  assert.equal(resolvedRows[1].cargadorNif, company.nif);
+  assert.equal(resolvedRows[0].transportistaId, carrier.id);
+  assert.equal(resolvedRows[0].transportistaNif, carrier.nif);
+  assert.equal(resolvedRows[0].transportistaDireccion, carrier.direccion);
+  assert.equal(resolvedRows[0].transportistaCiudad, carrier.ciudad);
+  assert.equal(resolvedRows[0].transportistaCodigoPostal, carrier.codigoPostal);
+  assert.equal(resolvedRows[0].transportistaProvincia, carrier.provincia);
+  assert.equal(resolvedRows[0].transportistaPais, carrier.pais);
+  assert.equal(resolvedRows[0].transportistaTelefono, carrier.telefono);
+  assert.equal(resolvedRows[1].transportistaEmail, carrier.email);
+  assert.equal(resolvedRows[1].transportistaNotas, carrier.notas);
+  console.log("PASS 12: una resolución por grupo completa las filas con ficha e identificación.");
+
+  const currentTemplatePreview = previewDecasCsv(decaTemplateCsv());
+  const currentTemplateGroups = resolveDeCACsvIdentityGroups(
+    currentTemplatePreview,
+    [{
+      ...company,
+      id: "template-loader",
+      nombre: "Empresa Ejemplo S.L.",
+      nif: "E-111",
+    }],
+    [{
+      ...carrier,
+      id: "template-carrier",
+      nombre: "Transportes Rápidos S.A.",
+      nif: "TR-111",
+    }],
+  );
+  const currentTemplateRows = resolveDeCACsvRows(
+    currentTemplatePreview,
+    currentTemplateGroups,
+  );
+  assert.equal(currentTemplateRows.length, 1);
+  assert.equal(currentTemplateRows[0].cargadorId, "template-loader");
+  assert.equal(currentTemplateRows[0].transportistaId, "template-carrier");
+  assert.ok(!DECA_CSV_HEADERS.includes("cargador_id"));
+  assert.ok(!DECA_CSV_HEADERS.includes("transportista_id"));
+  console.log("PASS 13: la plantilla CSV actual no cambia y se resuelve por nombre único.");
+
+  const ambiguousPreview = previewDecasCsv(
+    [
+      "fecha;cargador;destinatario;ciudad_destino;mercancia;transportista",
+      "2026-10-30;Cargador;Destino;Valencia;Cajas;Transporte",
+    ].join("\r\n"),
+  );
+  const duplicateCarriers = [
+    { ...carrier, id: "carrier-a", nombre: "Transporte" },
+    { ...carrier, id: "carrier-b", nombre: "Transporte", nif: "T-222" },
+  ];
+  const ambiguousGroups = resolveDeCACsvIdentityGroups(
+    ambiguousPreview,
+    [{ ...company, nombre: "Cargador" }],
+    duplicateCarriers,
+  );
+  const ambiguousGroup = ambiguousGroups.find(
+    (group) => group.role === "transportista",
+  );
+  assert.equal(ambiguousGroup.status, "ambiguous");
+  assert.equal(resolveDeCACsvRows(ambiguousPreview, ambiguousGroups).length, 0);
+  const selectedGroups = resolveDeCACsvIdentityGroups(
+    ambiguousPreview,
+    [{ ...company, nombre: "Cargador" }],
+    duplicateCarriers,
+    { [ambiguousGroup.key]: "carrier-b" },
+  );
+  const selectedRows = resolveDeCACsvRows(ambiguousPreview, selectedGroups);
+  assert.equal(selectedRows.length, 1);
+  assert.equal(selectedRows[0].transportistaId, "carrier-b");
+  console.log("PASS 14: grupo ambiguo requiere selección explícita y se resuelve en sus filas.");
+
+  const contradictoryPreview = previewDecasCsv(
+    [
+      "fecha;cargador;cargador_id;cargador_nif;destinatario;ciudad_destino;mercancia;transportista",
+      "2026-10-30;Cargador;loader-a;L-222;Destino;Valencia;Cajas;Transporte",
+    ].join("\r\n"),
+  );
+  const contradictoryGroups = resolveDeCACsvIdentityGroups(
+    contradictoryPreview,
+    [{ ...company, id: "loader-a", nombre: "Cargador", nif: "L-111" }],
+    [{ ...carrier, nombre: "Transporte" }],
+  );
+  assert.equal(
+    contradictoryGroups.find((group) => group.role === "cargador").status,
+    "contradictory",
+  );
+  assert.equal(resolveDeCACsvRows(contradictoryPreview, contradictoryGroups).length, 0);
+  console.log("PASS 15: contradicción entre ID y NIF se bloquea sin sobrescribir.");
+
+  const incompleteGroups = resolveDeCACsvIdentityGroups(
+    ambiguousPreview,
+    [{ ...company, nombre: "Cargador", direccion: "" }],
+    [{ ...carrier, nombre: "Transporte" }],
+  );
+  assert.equal(
+    incompleteGroups.find((group) => group.role === "cargador").status,
+    "incomplete",
+  );
+  const missingGroups = resolveDeCACsvIdentityGroups(
+    ambiguousPreview,
+    [],
+    [],
+  );
+  assert.ok(missingGroups.every((group) => group.status === "missing"));
+  console.log("PASS 16: fichas incompletas o inexistentes no se usan para importar.");
+
+  const emptyTransportistaPreview = previewDecasCsv(
+    [
+      "fecha;cargador;destinatario;ciudad_destino;mercancia;transportista",
+      "2026-10-30;Cargador;Destino;Valencia;Cajas;",
+      "2026-10-31;Cargador;Destino 2;Madrid;Palets;",
+    ].join("\r\n"),
+  );
+  const singleEmptyIdentityGroups = resolveDeCACsvIdentityGroups(
+    emptyTransportistaPreview,
+    [{ ...company, nombre: "Cargador" }],
+    [carrier],
+  );
+  const singleEmptyCarrierGroup = singleEmptyIdentityGroups.find(
+    (group) => group.role === "transportista",
+  );
+  assert.equal(singleEmptyCarrierGroup.status, "needs_selection");
+  assert.equal(singleEmptyCarrierGroup.selectableCandidates.length, 1);
+  const selectedEmptyIdentityGroups = resolveDeCACsvIdentityGroups(
+    emptyTransportistaPreview,
+    [{ ...company, nombre: "Cargador" }],
+    [carrier],
+    { [singleEmptyCarrierGroup.key]: carrier.id },
+  );
+  assert.equal(
+    selectedEmptyIdentityGroups.find((group) => group.role === "transportista")
+      .status,
+    "resolved",
+  );
+
+  const multipleEmptyIdentityGroups = resolveDeCACsvIdentityGroups(
+    emptyTransportistaPreview,
+    [{ ...company, nombre: "Cargador" }],
+    [
+      carrier,
+      { ...carrier, id: "carrier-2", nombre: "Transporte Alternativo" },
+    ],
+  );
+  assert.equal(
+    multipleEmptyIdentityGroups.find((group) => group.role === "transportista")
+      .status,
+    "needs_selection",
+  );
+  console.log("PASS 17: identidad vacía requiere selección explícita con una o varias fichas.");
+
+  const completeGroups = resolveDeCACsvIdentityGroups(preview, [company], [carrier]);
+  const completeSnapshots = {
+    [decaCsvIdentityProfileSnapshotKey("cargador", company.id)]: company,
+    [decaCsvIdentityProfileSnapshotKey("transportista", carrier.id)]: carrier,
+  };
+  const deletedLoaderErrors = await revalidateDeCACsvIdentityGroups(
+    completeGroups,
+    completeSnapshots,
+    {
+      cargador: async () => null,
+      transportista: async () => carrier,
+    },
+  );
+  assert.match(deletedLoaderErrors.join("\n"), /cargador.*ya no está activa/);
+
+  const archivedCarrierErrors = await revalidateDeCACsvIdentityGroups(
+    completeGroups,
+    completeSnapshots,
+    {
+      cargador: async () => company,
+      transportista: async () => null,
+    },
+  );
+  assert.match(archivedCarrierErrors.join("\n"), /transportista.*ya no está activa/);
+
+  const missingAddressErrors = await revalidateDeCACsvIdentityGroups(
+    completeGroups,
+    completeSnapshots,
+    {
+      cargador: async () => ({ ...company, direccion: "" }),
+      transportista: async () => carrier,
+    },
+  );
+  assert.match(missingAddressErrors.join("\n"), /cargador.*cambió o está incompleta/);
+
+  const missingPostalCodeErrors = await revalidateDeCACsvIdentityGroups(
+    completeGroups,
+    completeSnapshots,
+    {
+      cargador: async () => ({ ...company, codigoPostal: "" }),
+      transportista: async () => carrier,
+    },
+  );
+  assert.match(missingPostalCodeErrors.join("\n"), /cargador.*cambió o está incompleta/);
+
+  const changedCarrierErrors = await revalidateDeCACsvIdentityGroups(
+    completeGroups,
+    completeSnapshots,
+    {
+      cargador: async () => company,
+      transportista: async () => ({ ...carrier, direccion: "Nueva dirección" }),
+    },
+  );
+  assert.match(changedCarrierErrors.join("\n"), /transportista.*cambió/);
+
+  let loaderFetchCount = 0;
+  let carrierFetchCount = 0;
+  const duplicateIdentityGroups = resolveDeCACsvIdentityGroups(
+    previewDecasCsv(
+      [
+        "fecha;cargador;cargador_id;cargador_nif;destinatario;ciudad_destino;mercancia;transportista;transportista_id;transportista_nif",
+        "2026-10-30;Cargador Ágil;loader-1;L-111;Destino 1;Valencia;Cajas;Transporte Norte;carrier-1;T-111",
+        "2026-10-31;CARGADOR AGIL;loader-1;L-111;Destino 2;Madrid;Palets;Transporte Norte;carrier-1;T-111",
+      ].join("\r\n"),
+    ),
+    [company],
+    [carrier],
+  );
+  await revalidateDeCACsvIdentityGroups(duplicateIdentityGroups, completeSnapshots, {
+    cargador: async () => {
+      loaderFetchCount += 1;
+      return company;
+    },
+    transportista: async () => {
+      carrierFetchCount += 1;
+      return carrier;
+    },
+  });
+  assert.equal(loaderFetchCount, 1);
+  assert.equal(carrierFetchCount, 1);
+  console.log("PASS 18: fichas eliminadas/archivadas, incompletas o modificadas bloquean antes de importar; cada ficha se revalida una vez.");
+
+  console.log("\nTodas las pruebas de regresión de CSV pasaron satisfactoriamente (18/18).");
+})().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});

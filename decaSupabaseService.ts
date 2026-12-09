@@ -1,6 +1,14 @@
 import type { DeCA } from "./types";
 import { supabase, supabaseStorageUrl } from "./lib/supabase";
-import { loadUserEmpresaHabitualForDeCA } from "./empresasHabitualesSupabaseService";
+import {
+  getUserEmpresaHabitual,
+  loadUserEmpresaHabitualForDeCA,
+} from "./empresasHabitualesSupabaseService";
+import {
+  isUuid,
+  loadEmpresaIdMap,
+  normalizeRecipientText,
+} from "./destinatariosService";
 
 export type DecaRow = {
   id: string;
@@ -292,18 +300,55 @@ export async function listUserDecas(): Promise<DecaRow[]> {
   return data ?? [];
 }
 
-export async function insertUserDeca(deca: DeCA): Promise<DecaRow> {
+export async function insertUserDeca(
+  deca: DeCA,
+  options: { requireResolvedCargador?: boolean } = {},
+): Promise<DecaRow> {
   const userId = await requireCurrentUserId();
-  const cargador = await loadUserEmpresaHabitualForDeCA(
-    deca.cargadorId,
-    deca.cargadorNif,
-    deca.cargador,
-  );
+  let empresaHabitualId: string | null = null;
+  if (options.requireResolvedCargador) {
+    const requestedId = deca.cargadorId?.trim();
+    const resolvedId = requestedId
+      ? loadEmpresaIdMap(userId)[requestedId] ?? requestedId
+      : undefined;
+    if (!resolvedId || !isUuid(resolvedId)) {
+      throw new Error(
+        "La ficha de cargador seleccionada aún no está sincronizada. Sincronízala antes de importar el DeCA.",
+      );
+    }
+
+    const cargador = await getUserEmpresaHabitual(resolvedId);
+    if (!cargador) {
+      throw new Error(
+        "La ficha de cargador seleccionada ya no existe o no pertenece a esta cuenta.",
+      );
+    }
+    const normalizeIdentifier = (value: string | null | undefined) =>
+      (value ?? "").trim().toLocaleUpperCase("es-ES").replace(/\s+/g, "");
+    if (
+      normalizeRecipientText(cargador.nombre) !==
+        normalizeRecipientText(deca.cargador) ||
+      normalizeIdentifier(cargador.nif) !==
+        normalizeIdentifier(deca.cargadorNif)
+    ) {
+      throw new Error(
+        "La ficha de cargador cambió desde la vista previa. Vuelve a cargar el CSV y revisa su identidad antes de importar.",
+      );
+    }
+    empresaHabitualId = cargador.id;
+  } else {
+    const cargador = await loadUserEmpresaHabitualForDeCA(
+      deca.cargadorId,
+      deca.cargadorNif,
+      deca.cargador,
+    );
+    empresaHabitualId = cargador?.id ?? null;
+  }
   const payload: DecaInsert = {
     user_id: userId,
     estado: mapLocalDecaStatusToSupabase(deca.estado),
     fecha: nullableText(deca.fecha),
-    empresa_habitual_id: cargador?.id ?? null,
+    empresa_habitual_id: empresaHabitualId,
     cargador: nullableText(deca.cargador),
     cargador_nif: nullableText(deca.cargadorNif),
     destinatario: nullableText(deca.destinatario),
