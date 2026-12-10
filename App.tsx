@@ -12,7 +12,6 @@ import {
   Plus,
   Loader2,
   X,
-  Truck,
   MapPin,
   Mic,
   Power,
@@ -1511,13 +1510,6 @@ const App: React.FC = () => {
     setManualSequence(newSequence);
   };
 
-  const navigationModules: { id: AppModule; label: string }[] = [
-    { id: "home", label: "Inicio" },
-    { id: "routes", label: "Rutas" },
-    { id: "decas", label: "DeCAs" },
-    { id: "billing", label: "Facturación" },
-  ];
-
   const handleDismissInstallPrompt = () => {
     setIsInstallDismissedRecently(true);
     setDeferredInstallPrompt(null);
@@ -1558,30 +1550,14 @@ const App: React.FC = () => {
       {routeStorageError && <div role="alert" className="shrink-0 border-b border-red-300 bg-red-50 p-3 text-sm text-red-900">{routeStorageError}</div>}
       <header className="z-50 flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 py-2 shadow-sm sm:flex-nowrap sm:gap-3 sm:px-6">
         <div className="flex min-w-0 items-center gap-2">
-          <Truck className="shrink-0 text-blue-600" size={22} />
-          <span className="truncate text-sm font-black text-slate-800 sm:text-base">
-            LOGIROUTE <span className="text-blue-600">AI</span>
-          </span>
+          <button type="button" onClick={() => navigateTo("home")} aria-label="LogiRute: volver a Inicio" className="rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">
+            <img src="/logiroute_icon.jpg" alt="LogiRute" className="h-9 w-9 rounded-lg object-cover" />
+          </button>
         </div>
         <nav
           aria-label="Secciones principales"
-          className="order-3 flex w-full shrink-0 flex-wrap items-center justify-center gap-1 rounded-xl bg-slate-100 p-1 sm:order-none sm:w-auto"
+          className="order-2 ml-auto flex shrink-0 items-center justify-end sm:order-none"
         >
-          {navigationModules.map((module) => (
-            <button
-              key={module.id}
-              type="button"
-              aria-current={activeModule === module.id ? "page" : undefined}
-              onClick={() => navigateTo(module.id)}
-              className={`rounded-lg px-2 py-2 text-[10px] font-black transition sm:px-4 sm:text-xs ${
-                activeModule === module.id
-                  ? "bg-white text-blue-700 shadow-sm"
-                  : "text-slate-500 hover:text-slate-800"
-              }`}
-            >
-              {module.label}
-            </button>
-          ))}
           <a
             href="https://docutocsv-original-aistudio-kappa.vercel.app/"
             target="_blank"
@@ -1598,7 +1574,7 @@ const App: React.FC = () => {
             <ArrowUpRight size={10} aria-hidden="true" className="shrink-0 opacity-60" />
           </a>
         </nav>
-        <div className="ml-auto flex min-w-0 max-w-[55%] items-center justify-end gap-2 sm:max-w-[40%] sm:gap-3">
+        <div className="order-3 ml-3 flex min-w-0 max-w-[55%] items-center justify-end gap-2 sm:order-none sm:max-w-[40%] sm:gap-3">
           <span
             className="min-w-0 truncate text-right text-[10px] font-semibold text-slate-600 sm:text-xs"
             title={user?.email ? `Sesión: ${user.email}` : "Sesión iniciada"}
@@ -1659,6 +1635,7 @@ const App: React.FC = () => {
 
           {/* HEADER */}
           <header className="bg-white border-b px-3 py-2 flex flex-wrap items-center justify-between gap-2 z-30 shadow-sm">
+            <button type="button" onClick={() => navigateTo("home")} className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50">Volver a Inicio</button>
             <button
               type="button"
               onClick={handleToggleEditingLocked}
@@ -2315,12 +2292,13 @@ const App: React.FC = () => {
           onBusyChange={(busy) => {
             decaBusyRef.current = busy;
           }}
+          onNavigateHome={() => navigateTo("home")}
         />
       </section>
       <section
         className={`min-h-0 flex-1 overflow-y-auto ${activeModule === "billing" ? "block" : "hidden"}`}
       >
-        <BillingSection userId={user?.id} />
+        <BillingSection userId={user?.id} onNavigateHome={() => navigateTo("home")} />
       </section>
       <RegistroModal
         isOpen={isRegistroOpen}

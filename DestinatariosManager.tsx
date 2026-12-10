@@ -45,10 +45,12 @@ const emptyForm = (): RecipientForm => ({
 
 const csvFileName = () =>
   `empresas-logiroute-${new Date().toISOString().slice(0, 10)}.csv`;
+const jsonFileName = () =>
+  `respaldo-empresas-logiroute-${new Date().toISOString().slice(0, 10)}.json`;
 
-const downloadText = (content: string, filename: string) => {
+const downloadText = (content: string, filename: string, type = "text/csv;charset=utf-8") => {
   const url = URL.createObjectURL(
-    new Blob([content], { type: "text/csv;charset=utf-8" }),
+    new Blob([content], { type }),
   );
   const anchor = document.createElement("a");
   anchor.href = url;
@@ -378,6 +380,22 @@ const DestinatariosManager: React.FC<Props> = ({
             className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-slate-300 px-3 py-2 text-sm font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
           >
             <Download size={16} /> Exportar CSV
+          </button>
+          <button
+            type="button"
+            aria-label="Exportar respaldo local de empresas a JSON"
+            title="Exportar respaldo JSON"
+            onClick={() =>
+              downloadText(
+                JSON.stringify(recipients, null, 2),
+                jsonFileName(),
+                "application/json;charset=utf-8",
+              )
+            }
+            disabled={!recipients.length}
+            className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-blue-200 px-3 py-2 text-sm font-bold text-blue-800 hover:bg-blue-50 disabled:opacity-50"
+          >
+            <Download size={16} /> Respaldo JSON
           </button>
         </div>
       </div>

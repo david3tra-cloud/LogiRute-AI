@@ -801,11 +801,13 @@ export const mergeEmpresaState = (
         consumedRemoteIds.add(match.id);
       } else {
         rows.push(local);
+        unsyncedLocalRows.push(local);
         excludedRemoteIds.add(match.id);
         ambiguous = true;
       }
     } else if (matches.length > 1) {
       rows.push(local);
+      unsyncedLocalRows.push(local);
       matches.forEach((match) => excludedRemoteIds.add(match.id));
       ambiguous = true;
     } else {
