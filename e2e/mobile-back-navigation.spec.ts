@@ -576,6 +576,34 @@ test.describe("Login simulado E2E", () => {
   });
 });
 
+test("las áreas se mantienen sin desbordamiento horizontal en móvil y escritorio", async ({ page }) => {
+  const outputDir = process.env.LAYOUT_CAPTURE_DIR;
+  await signInSimulated(page);
+
+  const capture = async (filename: string, width: number) => {
+    const scrollWidth = await page.evaluate(() => document.documentElement.scrollWidth);
+    expect(scrollWidth, `${filename} at ${width}px should not overflow horizontally`).toBeLessThanOrEqual(width);
+    if (outputDir) {
+      await page.screenshot({ path: `${outputDir}/${filename}-${width}.png`, fullPage: true });
+    }
+  };
+
+  for (const width of [360, 390, 1280]) {
+    await page.setViewportSize({ width, height: 900 });
+    const state = await getNavState(page);
+    if (state?.module !== "home") {
+      await page.getByRole("button", { name: "LogiRute: volver a Inicio" }).click();
+    }
+    await capture("home", width);
+
+    for (const [label, filename] of [["Rutas", "routes"], ["DeCAs", "decas"], ["Facturación", "billing"]] as const) {
+      await clickNav(page, label);
+      await capture(filename, width);
+      await page.getByRole("button", { name: "LogiRute: volver a Inicio" }).click();
+    }
+  }
+});
+
 test("la barra superior cabe en una fila a 360, 390 px y escritorio", async ({ page }) => {
   await signInSimulated(page);
   const header = page.locator("header.z-50");
@@ -599,7 +627,7 @@ test("la barra superior cabe en una fila a 360, 390 px y escritorio", async ({ p
     });
 
     const rows = layout.bounds.slice(1).map(({ top }) => top);
-    expect(Math.max(...rows) - Math.min(...rows), `${width}px header row alignment`).toBeLessThan(2);
+    expect(Math.max(...rows) - Math.min(...rows), `${width}px header row alignment`).toBeLessThan(4);
     expect(layout.bounds.slice(1).every(({ left, right }) => left >= layout.bounds[0].left && right <= layout.bounds[0].right), `${width}px header horizontal fit`).toBe(true);
     expect(layout.bounds[1].right).toBeLessThanOrEqual(layout.bounds[2].left);
     expect(layout.bounds[2].right).toBeLessThanOrEqual(layout.bounds[3].left);

@@ -11,7 +11,7 @@ import { downloadBillingActivityPdf } from "./billingActivityPdf";
 import BillingPricingSection from "./BillingPricingSection";
 import type { BillingPricingRemote } from "./billingPricingSupabaseService";
 
-interface Props { userId?: string; onNavigateHome?: () => void }
+interface Props { userId?: string }
 
 type WeightBucket = ReturnType<typeof aggregatePesos>["deliveries"];
 
@@ -62,7 +62,7 @@ const currentMonth = () => {
   return `${parts.find((part) => part.type === "year")?.value}-${parts.find((part) => part.type === "month")?.value}`;
 };
 
-const BillingSection: React.FC<Props> = ({ userId, onNavigateHome }) => {
+const BillingSection: React.FC<Props> = ({ userId }) => {
   const [billingPricingRemote, setBillingPricingRemote] = useState<BillingPricingRemote>();
 
   useEffect(() => {
@@ -145,21 +145,20 @@ const BillingSection: React.FC<Props> = ({ userId, onNavigateHome }) => {
   const kmTotals = aggregateKilometros(selected);
   const weightTotals = aggregatePesos(selected);
 
-  return <div className="min-h-full bg-slate-100 px-3 py-4 sm:px-5 lg:px-7">
+  return <div className="min-h-full bg-slate-100 px-3 py-3 sm:px-5 sm:py-5 lg:px-7">
     <div className="mx-auto w-full max-w-7xl">
-      <nav className="mb-4 flex gap-2 border-b border-slate-300" aria-label="Pestañas de Facturación">
-        {onNavigateHome && <button type="button" onClick={onNavigateHome} className="border-b-2 border-transparent px-3 py-2 text-sm font-bold text-slate-600 hover:text-slate-900">Volver a Inicio</button>}
+      <nav className="mb-2 flex flex-nowrap gap-1 overflow-x-auto whitespace-nowrap border-b border-slate-300 [&::-webkit-scrollbar]:hidden" style={{ scrollbarWidth: "none" }} aria-label="Pestañas de Facturación">
         <button
           type="button"
           onClick={() => setActiveTab("activity")}
-          className={`border-b-2 px-3 py-2 text-sm font-bold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${activeTab === "activity" ? "border-blue-700 text-blue-800" : "border-transparent text-slate-600 hover:text-slate-900"}`}
+          className={`min-h-10 shrink-0 border-b-2 px-2.5 py-2 text-xs font-bold whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 sm:text-sm ${activeTab === "activity" ? "border-blue-700 text-blue-800" : "border-transparent text-slate-600 hover:text-slate-900"}`}
         >
           Seguimiento de actividad
         </button>
         <button
           type="button"
           onClick={() => setActiveTab("economic")}
-          className={`border-b-2 px-3 py-2 text-sm font-bold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${activeTab === "economic" ? "border-blue-700 text-blue-800" : "border-transparent text-slate-600 hover:text-slate-900"}`}
+          className={`min-h-10 shrink-0 border-b-2 px-2.5 py-2 text-xs font-bold whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 sm:text-sm ${activeTab === "economic" ? "border-blue-700 text-blue-800" : "border-transparent text-slate-600 hover:text-slate-900"}`}
         >
           Facturación económica
         </button>
