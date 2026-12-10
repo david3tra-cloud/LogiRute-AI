@@ -604,6 +604,49 @@ test("las áreas se mantienen sin desbordamiento horizontal en móvil y escritor
   }
 });
 
+test("Rutas oculta PRO, destaca Optimizar y limita los controles a dos filas", async ({ page }) => {
+  await signInSimulated(page);
+  await clickNav(page, "Rutas");
+
+  for (const width of [360, 390, 1280]) {
+    await page.setViewportSize({ width, height: 900 });
+
+    await expect(page.getByRole("button", { name: "LogiRoute PRO" })).toHaveCount(0);
+
+    const optimizeButton = page.getByRole("button", { name: "Optimizar ruta" });
+    await expect(optimizeButton).toBeVisible();
+    await expect(optimizeButton).toHaveAttribute("title", "Optimizar ruta");
+    const optimizeStyle = await optimizeButton.evaluate((element) => {
+      const style = getComputedStyle(element);
+      const bounds = element.getBoundingClientRect();
+      return {
+        backgroundImage: style.backgroundImage,
+        color: style.color,
+        height: bounds.height,
+        width: bounds.width,
+      };
+    });
+    expect(optimizeStyle.backgroundImage).toContain("linear-gradient");
+    expect(optimizeStyle.color).toBe("rgb(255, 255, 255)");
+    expect(optimizeStyle.height).toBeGreaterThanOrEqual(40);
+    expect(optimizeStyle.width).toBeGreaterThanOrEqual(40);
+
+    const controlRows = await page.locator("header.z-30").evaluate((element) => {
+      const rows = Array.from(element.children).map((child) =>
+        Math.round(child.getBoundingClientRect().top),
+      );
+      return new Set(rows).size;
+    });
+    expect(controlRows, `${width}px route toolbar rows`).toBeLessThanOrEqual(2);
+
+    const map = page.locator(".leaflet-container").first();
+    await expect(map).toBeVisible();
+    const mapBounds = await map.boundingBox();
+    expect(mapBounds?.width ?? 0).toBeGreaterThan(0);
+    expect(mapBounds?.height ?? 0).toBeGreaterThan(0);
+  }
+});
+
 test("la barra superior cabe en una fila a 360, 390 px y escritorio", async ({ page }) => {
   await signInSimulated(page);
   const header = page.locator("header.z-50");

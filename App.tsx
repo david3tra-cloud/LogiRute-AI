@@ -1688,7 +1688,7 @@ const App: React.FC = () => {
               </div>
             </div>
 
-            <div role="group" aria-label="Acciones de Rutas" className="flex shrink-0 flex-nowrap items-center justify-end gap-1 md:gap-1.5">
+            <div role="group" aria-label="Acciones de Rutas" className="flex w-full shrink-0 flex-nowrap items-center justify-between gap-1 md:w-auto md:justify-end md:gap-1.5">
               <button
                 type="button"
                 onClick={() => openModal("csvRoute")}
@@ -1716,19 +1716,10 @@ const App: React.FC = () => {
                 disabled={isOptimizing || !currentUserLoc || deliveries.length === 0}
                 aria-label={isOptimizing ? "Optimizando ruta" : "Optimizar ruta"}
                 title={isOptimizing ? "Optimizando ruta" : "Optimizar ruta"}
-                className="inline-flex min-h-10 min-w-10 shrink-0 items-center justify-center gap-1 rounded-xl border border-blue-200 bg-white px-2 text-[10px] font-black uppercase text-blue-700 transition hover:bg-blue-50 disabled:opacity-40 md:px-2.5"
+                className="inline-flex min-h-10 min-w-10 shrink-0 items-center justify-center gap-1 rounded-xl bg-gradient-to-r from-violet-600 to-blue-600 px-2 text-[10px] font-black uppercase text-white shadow-[0_0_14px_rgba(99,102,241,0.28)] transition-all hover:from-violet-700 hover:to-blue-700 hover:shadow-[0_0_18px_rgba(99,102,241,0.42)] active:scale-[0.97] active:shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:from-violet-700 disabled:to-blue-700 disabled:shadow-none disabled:active:scale-100 md:px-2.5"
               >
                 <WandSparkles size={16} aria-hidden="true" />
                 <span className="hidden md:inline">{isOptimizing ? "Optimizando…" : "Optimizar"}</span>
-              </button>
-              <button
-                type="button"
-                aria-label="LogiRoute PRO"
-                title="LogiRoute PRO"
-                className="inline-flex min-h-10 min-w-10 shrink-0 items-center justify-center gap-1 rounded-xl bg-gradient-to-r from-amber-400 via-orange-500 to-red-500 px-2 text-[10px] font-black uppercase text-white shadow-sm md:px-2.5"
-              >
-                <img src="/logiroute_icon.jpg" alt="" className="h-5 w-5 rounded-lg shadow-sm" />
-                <span className="hidden md:inline">PRO</span>
               </button>
             </div>
           </header>
