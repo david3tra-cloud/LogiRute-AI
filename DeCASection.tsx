@@ -1499,7 +1499,6 @@ interface DeCASectionProps {
   onCloseModal?: (modal?: AppModal) => void;
   onCloseManager?: (returnView: DeCASubView) => void;
   onGoBack?: () => void;
-  onNavigateHome?: () => void;
   onNormalize?: (updates: { subView?: DeCASubView; selectedId?: string; modal?: AppModal }) => void;
   onBusyChange?: (isBusy: boolean) => void;
 }
@@ -1516,7 +1515,6 @@ const DeCASection: React.FC<DeCASectionProps> = ({
   onCloseModal,
   onCloseManager,
   onGoBack,
-  onNavigateHome,
   onNormalize,
   onBusyChange,
 }) => {
@@ -6451,24 +6449,20 @@ const DeCASection: React.FC<DeCASectionProps> = ({
   const labelClass = "mb-1.5 block text-xs font-bold text-slate-600";
 
   return (
-    <div className="min-h-full bg-slate-50 px-4 py-6 sm:px-8 sm:py-8">
+    <div className="min-h-full bg-slate-50 px-3 py-3 sm:px-6 sm:py-6">
       <div className="mx-auto max-w-5xl">
         <nav
           aria-label="Secciones DeCAs"
-          className="mb-5 flex gap-2 border-b border-slate-200"
+          className="mb-3 flex flex-nowrap gap-1 overflow-x-auto whitespace-nowrap border-b border-slate-200 [&::-webkit-scrollbar]:hidden"
+          style={{ scrollbarWidth: "none" }}
         >
-          {onNavigateHome && (
-            <button type="button" onClick={onNavigateHome} className="border-b-2 border-transparent px-3 py-2 text-sm font-bold text-slate-600 hover:text-slate-900">
-              Volver a Inicio
-            </button>
-          )}
           <button
             type="button"
             onClick={() => navigateToView("list")}
             aria-current={
               view !== "companies" && view !== "carriers" ? "page" : undefined
             }
-            className={`border-b-2 px-3 py-2 text-sm font-bold ${view !== "companies" && view !== "carriers" ? "border-blue-700 text-blue-700" : "border-transparent text-slate-500"}`}
+            className={`min-h-10 shrink-0 border-b-2 px-2.5 py-2 text-xs font-bold whitespace-nowrap sm:text-sm ${view !== "companies" && view !== "carriers" ? "border-blue-700 text-blue-700" : "border-transparent text-slate-500"}`}
           >
             DeCAs
           </button>
@@ -6478,7 +6472,7 @@ const DeCASection: React.FC<DeCASectionProps> = ({
               openCompanyManager();
             }}
             aria-current={view === "companies" ? "page" : undefined}
-            className={`border-b-2 px-3 py-2 text-sm font-bold ${view === "companies" ? "border-blue-700 text-blue-700" : "border-transparent text-slate-500"}`}
+            className={`min-h-10 shrink-0 border-b-2 px-2.5 py-2 text-xs font-bold whitespace-nowrap sm:text-sm ${view === "companies" ? "border-blue-700 text-blue-700" : "border-transparent text-slate-500"}`}
           >
             Empresas
           </button>
@@ -6486,7 +6480,7 @@ const DeCASection: React.FC<DeCASectionProps> = ({
             type="button"
             onClick={openTransportistaManager}
             aria-current={view === "carriers" ? "page" : undefined}
-            className={`border-b-2 px-3 py-2 text-sm font-bold ${view === "carriers" ? "border-blue-700 text-blue-700" : "border-transparent text-slate-500"}`}
+            className={`min-h-10 shrink-0 border-b-2 px-2.5 py-2 text-xs font-bold whitespace-nowrap sm:text-sm ${view === "carriers" ? "border-blue-700 text-blue-700" : "border-transparent text-slate-500"}`}
           >
             Transportistas
           </button>
@@ -6701,7 +6695,7 @@ const DeCASection: React.FC<DeCASectionProps> = ({
 
         {view === "list" && !remoteLoading && (
           <>
-            <div className="mb-6 flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
+            <div className="mb-3 flex flex-col justify-between gap-2 sm:flex-row sm:items-end sm:gap-4">
               <div>
                 <h1 className="text-2xl font-black text-slate-900">
                   Mis DeCAs
@@ -7803,16 +7797,16 @@ const DeCASection: React.FC<DeCASectionProps> = ({
                 ))}
               </div>
             )}
-          <div className="mb-4 space-y-2 rounded-lg border border-red-100 bg-red-50 p-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
+            <div className="mb-3 space-y-2 rounded-lg border border-red-100 bg-red-50 p-2 sm:p-4">
+            <div className="flex flex-wrap items-center justify-between gap-1.5 sm:gap-2">
+              <div className="flex min-w-0 flex-wrap items-center gap-1 sm:gap-2">
                 <button
                   type="button"
                   onClick={handleSelectAll}
                   disabled={
                     bulkDeleting || bulkEmissionBusy || bulkRouteAddBusy
                   }
-                  className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50 disabled:cursor-not-allowed"
+                  className="inline-flex min-h-9 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-slate-300 bg-white px-2 py-2 text-[11px] font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50 disabled:cursor-not-allowed sm:px-3 sm:text-xs"
                 >
                   {decas
                     .filter((d) => d.estado !== "EMITIENDO")
@@ -7826,7 +7820,7 @@ const DeCASection: React.FC<DeCASectionProps> = ({
                   disabled={
                     bulkDeleting || bulkEmissionBusy || bulkRouteAddBusy
                   }
-                  className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50 disabled:cursor-not-allowed"
+                  className="inline-flex min-h-9 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-slate-300 bg-white px-2 py-2 text-[11px] font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50 disabled:cursor-not-allowed sm:px-3 sm:text-xs"
                 >
                   Limpiar selección
                 </button>
@@ -7839,14 +7833,15 @@ const DeCASection: React.FC<DeCASectionProps> = ({
                     bulkEmissionBusy ||
                     bulkRouteAddBusy
                   }
-                  className="inline-flex items-center gap-1 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-bold text-blue-800 hover:bg-blue-100 disabled:cursor-not-allowed disabled:opacity-50"
+                  className="inline-flex min-h-9 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-blue-200 bg-blue-50 px-2 py-2 text-[11px] font-bold text-blue-800 hover:bg-blue-100 disabled:cursor-not-allowed disabled:opacity-50 sm:px-3 sm:text-xs"
                 >
                   {bulkRouteAddBusy
                     ? "Pasando a ruta…"
                     : `Pasar a ruta (${getSelectedRouteAdditions().length})`}
                 </button>
-                <span className="text-xs text-slate-500">
-                  {getValidSelection().length} seleccionado(s)
+                <span className="shrink-0 whitespace-nowrap text-[11px] text-slate-500 sm:text-xs">
+                  <span className="sm:hidden">{getValidSelection().length} sel.</span>
+                  <span className="hidden sm:inline">{getValidSelection().length} seleccionado(s)</span>
                 </span>
               </div>
               {getSelectedDrafts().length > 0 && (

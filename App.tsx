@@ -8,7 +8,11 @@ import React, {
 import { useAppNavigation } from "./useAppNavigation";
 import { AppModule } from "./navigationHistory";
 import {
+  ArrowLeft,
   ArrowUpRight,
+  Columns2,
+  List,
+  Map as MapIcon,
   Plus,
   Loader2,
   X,
@@ -20,7 +24,9 @@ import {
   Tag,
   FileText,
   Lock,
+  SlidersHorizontal,
   Unlock,
+  WandSparkles,
 } from "lucide-react";
 import type { User } from "@supabase/supabase-js";
 import MapView from "./MapView";
@@ -1548,10 +1554,11 @@ const App: React.FC = () => {
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-slate-100">
       {routeStorageError && <div role="alert" className="shrink-0 border-b border-red-300 bg-red-50 p-3 text-sm text-red-900">{routeStorageError}</div>}
-      <header className="z-50 flex shrink-0 flex-nowrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 py-2 shadow-sm sm:gap-3 sm:px-6">
+      <header className="z-50 flex shrink-0 flex-nowrap items-center justify-between gap-1.5 border-b border-slate-200 bg-white px-2 py-1.5 shadow-sm sm:gap-3 sm:px-4 sm:py-2">
         <div className="flex shrink-0 items-center gap-2">
-          <button type="button" onClick={() => navigateTo("home")} aria-label="LogiRute: volver a Inicio" className="rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">
-            <img src="/logiroute_icon.jpg" alt="LogiRute" className="h-9 w-9 rounded-lg object-cover" />
+          <button type="button" onClick={() => navigateTo("home")} aria-label="LogiRute: volver a Inicio" title="Volver a Inicio" className="inline-flex min-h-10 min-w-10 items-center justify-center gap-1 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">
+            {activeModule !== "home" && <ArrowLeft size={16} aria-hidden="true" />}
+            <img src="/logiroute_icon.jpg" alt="LogiRute" className="h-8 w-8 rounded-lg object-cover" />
           </button>
         </div>
         <nav
@@ -1574,7 +1581,7 @@ const App: React.FC = () => {
             <ArrowUpRight size={10} aria-hidden="true" className="shrink-0 opacity-60" />
           </a>
         </nav>
-        <div className="ml-auto flex min-w-0 max-w-[55%] shrink items-center justify-end gap-1.5 sm:max-w-[40%] sm:gap-3">
+        <div className="ml-auto flex min-w-0 max-w-[55%] shrink items-center justify-end gap-1 sm:max-w-[40%] sm:gap-3">
           <span
             className="hidden min-w-0 flex-1 truncate text-right text-[9px] font-semibold text-slate-600 min-[390px]:block min-[390px]:text-[10px] sm:text-xs"
             title={user?.email ? `Sesión: ${user.email}` : "Sesión iniciada"}
@@ -1634,127 +1641,88 @@ const App: React.FC = () => {
             </div>
           )}
 
-          {/* HEADER */}
-          <header className="bg-white border-b px-3 py-2 flex flex-wrap items-center justify-between gap-2 z-30 shadow-sm">
-            <button type="button" onClick={() => navigateTo("home")} className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50">Volver a Inicio</button>
-            <button
-              type="button"
-              onClick={handleToggleEditingLocked}
-              disabled={isAdding || editingDelivery !== null}
-              aria-pressed={editingLocked}
-              title={
-                editingLocked
-                  ? "Desbloquear edición de la ruta"
-                  : "Bloquear edición de la ruta"
-              }
-              className={`px-2.5 py-2 rounded-2xl text-[10px] font-black uppercase flex items-center gap-1 whitespace-nowrap shadow-md transition disabled:opacity-40 shrink-0 ${
-                editingLocked
-                  ? "bg-amber-500 text-white hover:bg-amber-600"
-                  : "bg-white text-slate-500 border border-slate-200 hover:bg-slate-50"
-              }`}
-            >
-              {editingLocked ? <Lock size={14} /> : <Unlock size={14} />}
-              <span className="sm:hidden">
-                {editingLocked ? "Desbloquear" : "Bloquear"}
-              </span>
-              <span className="hidden sm:inline">
-                {editingLocked ? "Desbloquear edición" : "Bloquear edición"}
-              </span>
-            </button>
-            <div className="flex flex-col items-end gap-1 ml-auto">
-              <div className="flex bg-slate-100 rounded-xl p-1 text-[9px] sm:text-[10px]">
-                {["list", "map", "split", "control"].map((mode) => (
+          {/* Cabecera compacta de herramientas de ruta */}
+          <header className="z-30 flex shrink-0 flex-col gap-1 border-b bg-white px-2 py-1.5 shadow-sm sm:px-3 md:flex-row md:items-center md:justify-between md:py-1">
+            <div className="flex min-w-0 flex-nowrap items-center justify-between gap-1 md:justify-start">
+              <button
+                type="button"
+                onClick={handleToggleEditingLocked}
+                disabled={isAdding || editingDelivery !== null}
+                aria-label={editingLocked ? "Desbloquear edición de la ruta" : "Bloquear edición de la ruta"}
+                aria-pressed={editingLocked}
+                title={editingLocked ? "Desbloquear edición de la ruta" : "Bloquear edición de la ruta"}
+                className={`inline-flex min-h-10 min-w-10 shrink-0 items-center justify-center gap-1 rounded-xl px-2 text-[10px] font-black uppercase shadow-sm transition disabled:opacity-40 md:px-2.5 ${
+                  editingLocked
+                    ? "bg-amber-500 text-white hover:bg-amber-600"
+                    : "border border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                }`}
+              >
+                {editingLocked ? <Lock size={16} aria-hidden="true" /> : <Unlock size={16} aria-hidden="true" />}
+                <span className="hidden md:inline">{editingLocked ? "Bloqueado" : "Bloquear"}</span>
+              </button>
+
+              <div role="group" aria-label="Modo de visualización de Rutas" className="flex shrink-0 flex-nowrap items-center gap-0.5 rounded-xl bg-slate-100 p-0.5 text-[10px] md:gap-1 md:p-1">
+                {[
+                  { mode: "list", label: "LIST", Icon: List },
+                  { mode: "map", label: "MAP", Icon: MapIcon },
+                  { mode: "split", label: "SPLIT", Icon: Columns2 },
+                  { mode: "control", label: "CONTROL", Icon: SlidersHorizontal },
+                ].map(({ mode, label, Icon }) => (
                   <button
                     key={mode}
+                    type="button"
                     onClick={() => setViewMode(mode as any)}
-                    className={`px-2.5 sm:px-3 py-1.5 rounded-lg font-black uppercase ${
+                    aria-label={`Vista ${label.toLowerCase()}`}
+                    aria-pressed={viewMode === mode}
+                    title={`Vista ${label.toLowerCase()}`}
+                    className={`inline-flex min-h-9 min-w-9 shrink-0 items-center justify-center gap-1 rounded-lg px-2 font-black uppercase md:px-2.5 ${
                       viewMode === mode
-                        ? "bg-white shadow text-blue-600"
-                        : "text-slate-400"
+                        ? "bg-white text-blue-600 shadow"
+                        : "text-slate-500 hover:bg-white/70"
                     }`}
                   >
-                    {mode.toUpperCase()}
+                    <Icon size={16} aria-hidden="true" />
+                    <span className="hidden md:inline">{label}</span>
                   </button>
                 ))}
               </div>
+            </div>
 
-              <div className="hidden sm:flex flex-wrap items-center justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => openModal("csvRoute")}
-                  disabled={isAdding || editingDelivery !== null}
-                  className="bg-white text-blue-600 border border-blue-200 px-3 py-1.5 rounded-xl text-[9px] sm:text-[10px] font-black uppercase disabled:opacity-40 hover:bg-blue-50 transition flex items-center gap-1"
-                >
-                  <FileText size={13} /> Importar CSV
-                </button>
-                <button
-                  onClick={openAddDelivery}
-                  className="bg-blue-600 text-white px-4 py-2 rounded-2xl text-[10px] font-black uppercase flex items-center gap-1 shadow-md hover:bg-blue-700 transition"
-                >
-                  <Plus size={14} /> Nueva parada
-                </button>
-                <button
-                  onClick={handleOptimizeRoute}
-                  disabled={
-                    isOptimizing || !currentUserLoc || deliveries.length === 0
-                  }
-                  className="bg-white text-blue-600 border border-blue-200 px-3 py-1.5 rounded-xl text-[9px] sm:text-[10px] font-black uppercase disabled:opacity-40 hover:bg-blue-50 transition"
-                >
-                  {isOptimizing ? "OPTIMIZANDO…" : "OPTIMIZAR"}
-                </button>
-                <button
-                  type="button"
-                  className="flex items-center gap-2 px-3 py-1.5 rounded-2xl bg-gradient-to-r from-amber-400 via-orange-500 to-red-500 text-white text-[9px] sm:text-[10px] font-black uppercase shadow-lg"
-                >
-                  <img
-                    src="/logiroute_icon.jpg"
-                    alt="LogiRoute PRO"
-                    className="w-5 h-5 rounded-xl shadow-sm"
-                  />
-                  <span>PRO</span>
-                </button>
-              </div>
+            <div role="group" aria-label="Acciones de Rutas" className="flex w-full shrink-0 flex-nowrap items-center justify-end gap-1.5 md:w-auto">
+              <button
+                type="button"
+                onClick={() => openModal("csvRoute")}
+                disabled={isAdding || editingDelivery !== null}
+                aria-label="Importar ruta desde CSV"
+                title="Importar CSV"
+                className="inline-flex min-h-10 min-w-10 shrink-0 items-center justify-center gap-1 rounded-xl border border-blue-200 bg-white px-2 text-[10px] font-black uppercase text-blue-700 transition hover:bg-blue-50 disabled:opacity-40 md:px-2.5"
+              >
+                <FileText size={16} aria-hidden="true" />
+                <span className="hidden md:inline">CSV</span>
+              </button>
+              <button
+                type="button"
+                onClick={openAddDelivery}
+                aria-label="Nueva parada"
+                title="Nueva parada"
+                className="inline-flex min-h-10 min-w-10 shrink-0 items-center justify-center gap-1 rounded-xl bg-blue-600 px-2 text-[10px] font-black uppercase text-white shadow-sm transition hover:bg-blue-700 md:px-2.5"
+              >
+                <Plus size={17} aria-hidden="true" />
+                <span className="hidden md:inline">Nueva</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleOptimizeRoute}
+                disabled={isOptimizing || !currentUserLoc || deliveries.length === 0}
+                aria-label={isOptimizing ? "Optimizando ruta" : "Optimizar ruta"}
+                title={isOptimizing ? "Optimizando ruta" : "Optimizar ruta"}
+                className="inline-flex min-h-10 min-w-10 shrink-0 items-center justify-center gap-1 rounded-xl bg-gradient-to-r from-violet-600 to-blue-600 px-2 text-[10px] font-black uppercase text-white shadow-[0_0_14px_rgba(99,102,241,0.28)] transition-all hover:from-violet-700 hover:to-blue-700 hover:shadow-[0_0_18px_rgba(99,102,241,0.42)] active:scale-[0.97] active:shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:from-violet-700 disabled:to-blue-700 disabled:shadow-none disabled:active:scale-100 md:px-2.5"
+              >
+                <WandSparkles size={16} aria-hidden="true" />
+                <span className="hidden md:inline">{isOptimizing ? "Optimizando…" : "Optimizar"}</span>
+              </button>
             </div>
           </header>
-
-          {/* barra acciones móvil */}
-          <div className="sm:hidden bg-white border-b px-3 py-2 flex flex-wrap items-center justify-end gap-2">
-            <button
-              type="button"
-              onClick={() => openModal("csvRoute")}
-              disabled={isAdding || editingDelivery !== null}
-              className="bg-white text-blue-600 border border-blue-200 px-3 py-1.5 rounded-xl text-[10px] font-black uppercase whitespace-nowrap disabled:opacity-40 flex items-center gap-1"
-            >
-              <FileText size={13} /> CSV
-            </button>
-            <button
-              onClick={openAddDelivery}
-              className="bg-blue-600 text-white px-3 py-1.5 rounded-xl text-[10px] font-black uppercase flex items-center gap-1 whitespace-nowrap shadow-md"
-            >
-              <Plus size={14} /> Nueva
-            </button>
-            <button
-              onClick={handleOptimizeRoute}
-              disabled={
-                isOptimizing || !currentUserLoc || deliveries.length === 0
-              }
-              className="bg-white text-blue-600 border border-blue-200 px-3 py-1.5 rounded-xl text-[10px] font-black uppercase whitespace-nowrap disabled:opacity-40"
-            >
-              {isOptimizing ? "OPTIMIZANDO…" : "OPTIMIZAR"}
-            </button>
-            <button
-              type="button"
-              className="flex items-center gap-1 px-3 py-1.5 rounded-xl bg-gradient-to-r from-amber-400 via-orange-500 to-red-500 text-white text-[10px] font-black uppercase shadow-lg"
-            >
-              <img
-                src="/logiroute_icon.jpg"
-                alt="LogiRoute PRO"
-                className="w-4 h-4 rounded-lg shadow-sm"
-              />
-              <span>PRO</span>
-            </button>
-          </div>
-
           {routeNotice && (
             <div
               role="status"
@@ -1829,10 +1797,10 @@ const App: React.FC = () => {
             }}
           />
           {/* MAIN */}
-          <main className="flex-1 flex flex-col sm:flex-row overflow-hidden">
+          <main className="min-h-0 flex-1 flex flex-col overflow-hidden sm:flex-row">
             {viewMode === "control" ? (
-              <div className="flex-1 p-4 sm:p-6 md:p-12 overflow-y-auto bg-slate-50">
-                <div className="max-w-5xl mx-auto space-y-10">
+              <div className="min-h-0 flex-1 overflow-y-auto bg-slate-50 p-3 sm:p-6 md:p-12">
+                <div className="mx-auto max-w-5xl space-y-5 sm:space-y-10">
                   <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-6">
                     <div className="flex flex-col">
                       <h2 className="text-3xl sm:text-4xl font-black text-slate-800 tracking-tighter uppercase">
@@ -1958,11 +1926,11 @@ const App: React.FC = () => {
             ) : (
               <>
                 {viewMode !== "list" && (
-                  <section
+                <section
                     className={
                       viewMode === "split"
-                        ? "h-1/2 sm:h-auto sm:flex-1 relative"
-                        : "flex-1 relative"
+                        ? "h-1/2 min-h-0 sm:h-auto sm:flex-1 relative"
+                        : "min-h-0 flex-1 relative"
                     }
                   >
                     <MapView
@@ -1978,7 +1946,7 @@ const App: React.FC = () => {
                 )}
 
                 {viewMode === "split" && (
-                  <aside className="h-1/2 sm:h-auto sm:w-[440px] border-t sm:border-t-0 sm:border-l bg-white overflow-y-auto p-4 space-y-3">
+                  <aside className="h-1/2 min-h-0 overflow-y-auto border-t bg-white p-2 space-y-2 sm:h-auto sm:w-[440px] sm:border-l sm:border-t-0 sm:p-4 sm:space-y-3">
                     <DndContext
                       sensors={sensors}
                       collisionDetection={closestCenter}
@@ -2010,7 +1978,7 @@ const App: React.FC = () => {
                 )}
 
                 {viewMode === "list" && (
-                  <aside className="flex-1 bg-white overflow-y-auto p-4 space-y-3">
+                  <aside className="min-h-0 flex-1 overflow-y-auto bg-white p-2 space-y-2 sm:p-4 sm:space-y-3">
                     <DndContext
                       sensors={sensors}
                       collisionDetection={closestCenter}
@@ -2293,13 +2261,12 @@ const App: React.FC = () => {
           onBusyChange={(busy) => {
             decaBusyRef.current = busy;
           }}
-          onNavigateHome={() => navigateTo("home")}
         />
       </section>
       <section
         className={`min-h-0 flex-1 overflow-y-auto ${activeModule === "billing" ? "block" : "hidden"}`}
       >
-        <BillingSection userId={user?.id} onNavigateHome={() => navigateTo("home")} />
+        <BillingSection userId={user?.id} />
       </section>
       <RegistroModal
         isOpen={isRegistroOpen}

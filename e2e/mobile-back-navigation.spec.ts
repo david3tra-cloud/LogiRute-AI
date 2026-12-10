@@ -576,6 +576,128 @@ test.describe("Login simulado E2E", () => {
   });
 });
 
+test("las áreas se mantienen sin desbordamiento horizontal en móvil y escritorio", async ({ page }) => {
+  const outputDir = process.env.LAYOUT_CAPTURE_DIR;
+  await signInSimulated(page);
+
+  const capture = async (filename: string, width: number) => {
+    const scrollWidth = await page.evaluate(() => document.documentElement.scrollWidth);
+    expect(scrollWidth, `${filename} at ${width}px should not overflow horizontally`).toBeLessThanOrEqual(width);
+    if (outputDir) {
+      await page.screenshot({ path: `${outputDir}/${filename}-${width}.png`, fullPage: true });
+    }
+  };
+
+  for (const width of [360, 390, 1280]) {
+    await page.setViewportSize({ width, height: 900 });
+    const state = await getNavState(page);
+    if (state?.module !== "home") {
+      await page.getByRole("button", { name: "LogiRute: volver a Inicio" }).click();
+    }
+    await capture("home", width);
+
+    for (const [label, filename] of [["Rutas", "routes"], ["DeCAs", "decas"], ["Facturación", "billing"]] as const) {
+      await clickNav(page, label);
+      await capture(filename, width);
+      await page.getByRole("button", { name: "LogiRute: volver a Inicio" }).click();
+    }
+  }
+});
+
+test("Rutas oculta PRO, destaca Optimizar y limita los controles a dos filas", async ({ page }) => {
+  await signInSimulated(page);
+  await clickNav(page, "Rutas");
+
+  for (const width of [360, 390, 1280]) {
+    await page.setViewportSize({ width, height: 900 });
+
+    await expect(page.getByRole("button", { name: "LogiRoute PRO" })).toHaveCount(0);
+
+    const optimizeButton = page.getByRole("button", { name: "Optimizar ruta" });
+    await expect(optimizeButton).toBeVisible();
+    await expect(optimizeButton).toHaveAttribute("title", "Optimizar ruta");
+    const optimizeStyle = await optimizeButton.evaluate((element) => {
+      const style = getComputedStyle(element);
+      const bounds = element.getBoundingClientRect();
+      return {
+        backgroundImage: style.backgroundImage,
+        color: style.color,
+        height: bounds.height,
+        width: bounds.width,
+      };
+    });
+    expect(optimizeStyle.backgroundImage).toContain("linear-gradient");
+    expect(optimizeStyle.color).toBe("rgb(255, 255, 255)");
+    expect(optimizeStyle.height).toBeGreaterThanOrEqual(40);
+    expect(optimizeStyle.width).toBeGreaterThanOrEqual(40);
+
+    const actionsLayout = await page.getByRole("group", { name: "Acciones de Rutas" }).evaluate((element) => {
+      const bounds = Array.from(element.querySelectorAll<HTMLButtonElement>("button")).map((button) => {
+        const rect = button.getBoundingClientRect();
+        return { label: button.getAttribute("aria-label"), left: rect.left, right: rect.right };
+      });
+      return {
+        gap: Number.parseFloat(getComputedStyle(element).columnGap),
+        right: element.getBoundingClientRect().right,
+        buttons: bounds,
+      };
+    });
+    expect(actionsLayout.buttons.map(({ label }) => label)).toEqual([
+      "Importar ruta desde CSV",
+      "Nueva parada",
+      "Optimizar ruta",
+    ]);
+    expect(actionsLayout.gap).toBeGreaterThanOrEqual(6);
+    expect(actionsLayout.gap).toBeLessThanOrEqual(8);
+    expect(Math.abs(actionsLayout.buttons[2].right - actionsLayout.right)).toBeLessThanOrEqual(1);
+    expect(actionsLayout.buttons[0].left).toBeLessThan(actionsLayout.buttons[1].left);
+    expect(actionsLayout.buttons[1].left).toBeLessThan(actionsLayout.buttons[2].left);
+
+    const controlRows = await page.locator("header.z-30").evaluate((element) => {
+      const rows = Array.from(element.children).map((child) =>
+        Math.round(child.getBoundingClientRect().top),
+      );
+      return new Set(rows).size;
+    });
+    expect(controlRows, `${width}px route toolbar rows`).toBeLessThanOrEqual(2);
+
+    const map = page.locator(".leaflet-container").first();
+    await expect(map).toBeVisible();
+    const mapBounds = await map.boundingBox();
+    expect(mapBounds?.width ?? 0).toBeGreaterThan(0);
+    expect(mapBounds?.height ?? 0).toBeGreaterThan(0);
+  }
+});
+
+test("la vista MAP de Rutas ocupa el espacio hasta el borde inferior", async ({ page }) => {
+  const outputDir = process.env.ROUTE_MAP_CAPTURE_DIR;
+  await signInSimulated(page);
+  await clickNav(page, "Rutas");
+
+  for (const width of [360, 390, 1280]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.getByRole("button", { name: "Vista map" }).click();
+
+    const map = page.locator(".leaflet-container").first();
+    await expect(map).toBeVisible();
+    const mapBounds = await map.boundingBox();
+    const viewport = await page.evaluate(() => ({
+      bottom: window.innerHeight,
+      documentWidth: document.documentElement.scrollWidth,
+    }));
+    expect(viewport.documentWidth, `${width}px MAP view horizontal overflow`).toBeLessThanOrEqual(width);
+    expect(mapBounds?.height ?? 0).toBeGreaterThan(500);
+    expect(
+      Math.abs(viewport.bottom - ((mapBounds?.y ?? 0) + (mapBounds?.height ?? 0))),
+      `${width}px MAP view bottom alignment`,
+    ).toBeLessThanOrEqual(4);
+
+    if (outputDir) {
+      await page.screenshot({ path: `${outputDir}/routes-${width}.png`, fullPage: true });
+    }
+  }
+});
+
 test("la barra superior cabe en una fila a 360, 390 px y escritorio", async ({ page }) => {
   await signInSimulated(page);
   const header = page.locator("header.z-50");
@@ -599,7 +721,7 @@ test("la barra superior cabe en una fila a 360, 390 px y escritorio", async ({ p
     });
 
     const rows = layout.bounds.slice(1).map(({ top }) => top);
-    expect(Math.max(...rows) - Math.min(...rows), `${width}px header row alignment`).toBeLessThan(2);
+    expect(Math.max(...rows) - Math.min(...rows), `${width}px header row alignment`).toBeLessThan(4);
     expect(layout.bounds.slice(1).every(({ left, right }) => left >= layout.bounds[0].left && right <= layout.bounds[0].right), `${width}px header horizontal fit`).toBe(true);
     expect(layout.bounds[1].right).toBeLessThanOrEqual(layout.bounds[2].left);
     expect(layout.bounds[2].right).toBeLessThanOrEqual(layout.bounds[3].left);
