@@ -1548,21 +1548,21 @@ const App: React.FC = () => {
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-slate-100">
       {routeStorageError && <div role="alert" className="shrink-0 border-b border-red-300 bg-red-50 p-3 text-sm text-red-900">{routeStorageError}</div>}
-      <header className="z-50 flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 py-2 shadow-sm sm:flex-nowrap sm:gap-3 sm:px-6">
-        <div className="flex min-w-0 items-center gap-2">
+      <header className="z-50 flex shrink-0 flex-nowrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 py-2 shadow-sm sm:gap-3 sm:px-6">
+        <div className="flex shrink-0 items-center gap-2">
           <button type="button" onClick={() => navigateTo("home")} aria-label="LogiRute: volver a Inicio" className="rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">
             <img src="/logiroute_icon.jpg" alt="LogiRute" className="h-9 w-9 rounded-lg object-cover" />
           </button>
         </div>
         <nav
           aria-label="Secciones principales"
-          className="order-2 ml-auto flex shrink-0 items-center justify-end sm:order-none"
+          className="flex shrink-0 items-center justify-end"
         >
           <a
             href="https://docutocsv-original-aistudio-kappa.vercel.app/"
             target="_blank"
             rel="noopener noreferrer"
-            className="inline-flex items-center gap-1 rounded-lg px-2 py-2 text-[10px] font-black text-slate-500 transition hover:text-slate-800 sm:px-4 sm:text-xs"
+            className="inline-flex items-center gap-1 whitespace-nowrap rounded-lg px-2 py-2 text-[10px] font-black text-slate-500 transition hover:text-slate-800 sm:px-4 sm:text-xs"
           >
             <img
               src="/docutocsv-icon-512.png"
@@ -1574,9 +1574,9 @@ const App: React.FC = () => {
             <ArrowUpRight size={10} aria-hidden="true" className="shrink-0 opacity-60" />
           </a>
         </nav>
-        <div className="order-3 ml-3 flex min-w-0 max-w-[55%] items-center justify-end gap-2 sm:order-none sm:max-w-[40%] sm:gap-3">
+        <div className="ml-auto flex min-w-0 max-w-[55%] shrink items-center justify-end gap-1.5 sm:max-w-[40%] sm:gap-3">
           <span
-            className="min-w-0 truncate text-right text-[10px] font-semibold text-slate-600 sm:text-xs"
+            className="hidden min-w-0 flex-1 truncate text-right text-[9px] font-semibold text-slate-600 min-[390px]:block min-[390px]:text-[10px] sm:text-xs"
             title={user?.email ? `Sesión: ${user.email}` : "Sesión iniciada"}
           >
             {user?.email ? `Sesión: ${user.email}` : "Sesión iniciada"}
@@ -1584,10 +1584,11 @@ const App: React.FC = () => {
           <button
             type="button"
             onClick={handleSignOut}
-            className="flex shrink-0 items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-2 text-[10px] font-bold text-slate-600 transition hover:bg-slate-100 sm:text-xs"
+            aria-label="Cerrar sesión"
+            className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-slate-200 px-2 py-2 text-[10px] font-bold text-slate-600 transition hover:bg-slate-100 min-[390px]:gap-1.5 min-[390px]:px-2.5 sm:text-xs"
           >
             <LogOut size={15} />
-            Cerrar sesión
+            <span className="hidden min-[390px]:inline">Cerrar sesión</span>
           </button>
         </div>
       </header>
