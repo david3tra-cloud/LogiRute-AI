@@ -576,6 +576,39 @@ test.describe("Login simulado E2E", () => {
   });
 });
 
+test("la barra superior cabe en una fila a 360, 390 px y escritorio", async ({ page }) => {
+  await signInSimulated(page);
+  const header = page.locator("header.z-50");
+
+  for (const width of [360, 390, 1280]) {
+    await page.setViewportSize({ width, height: 900 });
+    const layout = await header.evaluate((element) => {
+      const children = Array.from(element.children) as HTMLElement[];
+      const sessionText = children[2].querySelector("span") as HTMLElement;
+      const logoutText = children[2].querySelector("button span") as HTMLElement;
+      const bounds = [element, ...children].map((node) => {
+        const rect = node.getBoundingClientRect();
+        return { left: rect.left, right: rect.right, top: rect.top };
+      });
+      return {
+        bounds,
+        sessionDisplay: getComputedStyle(sessionText).display,
+        sessionTextOverflow: getComputedStyle(sessionText).textOverflow,
+        logoutTextDisplay: getComputedStyle(logoutText).display,
+      };
+    });
+
+    const rows = layout.bounds.slice(1).map(({ top }) => top);
+    expect(Math.max(...rows) - Math.min(...rows), `${width}px header row alignment`).toBeLessThan(2);
+    expect(layout.bounds.slice(1).every(({ left, right }) => left >= layout.bounds[0].left && right <= layout.bounds[0].right), `${width}px header horizontal fit`).toBe(true);
+    expect(layout.bounds[1].right).toBeLessThanOrEqual(layout.bounds[2].left);
+    expect(layout.bounds[2].right).toBeLessThanOrEqual(layout.bounds[3].left);
+    expect(layout.sessionTextOverflow).toBe("ellipsis");
+    expect(layout.sessionDisplay === "none").toBe(width < 390);
+    expect(layout.logoutTextDisplay === "none").toBe(width < 390);
+  }
+});
+
 // ---------------------------------------------------------------------------
 // T1 — Secuencia principal de navegación hacia atrás [REQUIRES_SERVER]
 // ---------------------------------------------------------------------------
