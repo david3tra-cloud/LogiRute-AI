@@ -631,6 +631,28 @@ test("Rutas oculta PRO, destaca Optimizar y limita los controles a dos filas", a
     expect(optimizeStyle.height).toBeGreaterThanOrEqual(40);
     expect(optimizeStyle.width).toBeGreaterThanOrEqual(40);
 
+    const actionsLayout = await page.getByRole("group", { name: "Acciones de Rutas" }).evaluate((element) => {
+      const bounds = Array.from(element.querySelectorAll<HTMLButtonElement>("button")).map((button) => {
+        const rect = button.getBoundingClientRect();
+        return { label: button.getAttribute("aria-label"), left: rect.left, right: rect.right };
+      });
+      return {
+        gap: Number.parseFloat(getComputedStyle(element).columnGap),
+        right: element.getBoundingClientRect().right,
+        buttons: bounds,
+      };
+    });
+    expect(actionsLayout.buttons.map(({ label }) => label)).toEqual([
+      "Importar ruta desde CSV",
+      "Nueva parada",
+      "Optimizar ruta",
+    ]);
+    expect(actionsLayout.gap).toBeGreaterThanOrEqual(6);
+    expect(actionsLayout.gap).toBeLessThanOrEqual(8);
+    expect(Math.abs(actionsLayout.buttons[2].right - actionsLayout.right)).toBeLessThanOrEqual(1);
+    expect(actionsLayout.buttons[0].left).toBeLessThan(actionsLayout.buttons[1].left);
+    expect(actionsLayout.buttons[1].left).toBeLessThan(actionsLayout.buttons[2].left);
+
     const controlRows = await page.locator("header.z-30").evaluate((element) => {
       const rows = Array.from(element.children).map((child) =>
         Math.round(child.getBoundingClientRect().top),
@@ -644,6 +666,35 @@ test("Rutas oculta PRO, destaca Optimizar y limita los controles a dos filas", a
     const mapBounds = await map.boundingBox();
     expect(mapBounds?.width ?? 0).toBeGreaterThan(0);
     expect(mapBounds?.height ?? 0).toBeGreaterThan(0);
+  }
+});
+
+test("la vista MAP de Rutas ocupa el espacio hasta el borde inferior", async ({ page }) => {
+  const outputDir = process.env.ROUTE_MAP_CAPTURE_DIR;
+  await signInSimulated(page);
+  await clickNav(page, "Rutas");
+
+  for (const width of [360, 390, 1280]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.getByRole("button", { name: "Vista map" }).click();
+
+    const map = page.locator(".leaflet-container").first();
+    await expect(map).toBeVisible();
+    const mapBounds = await map.boundingBox();
+    const viewport = await page.evaluate(() => ({
+      bottom: window.innerHeight,
+      documentWidth: document.documentElement.scrollWidth,
+    }));
+    expect(viewport.documentWidth, `${width}px MAP view horizontal overflow`).toBeLessThanOrEqual(width);
+    expect(mapBounds?.height ?? 0).toBeGreaterThan(500);
+    expect(
+      Math.abs(viewport.bottom - ((mapBounds?.y ?? 0) + (mapBounds?.height ?? 0))),
+      `${width}px MAP view bottom alignment`,
+    ).toBeLessThanOrEqual(4);
+
+    if (outputDir) {
+      await page.screenshot({ path: `${outputDir}/routes-${width}.png`, fullPage: true });
+    }
   }
 });
 

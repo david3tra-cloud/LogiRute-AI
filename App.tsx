@@ -1688,7 +1688,7 @@ const App: React.FC = () => {
               </div>
             </div>
 
-            <div role="group" aria-label="Acciones de Rutas" className="flex w-full shrink-0 flex-nowrap items-center justify-between gap-1 md:w-auto md:justify-end md:gap-1.5">
+            <div role="group" aria-label="Acciones de Rutas" className="flex w-full shrink-0 flex-nowrap items-center justify-end gap-1.5 md:w-auto">
               <button
                 type="button"
                 onClick={() => openModal("csvRoute")}
