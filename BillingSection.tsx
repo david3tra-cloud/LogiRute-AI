@@ -11,7 +11,7 @@ import { downloadBillingActivityPdf } from "./billingActivityPdf";
 import BillingPricingSection from "./BillingPricingSection";
 import type { BillingPricingRemote } from "./billingPricingSupabaseService";
 
-interface Props { userId?: string }
+interface Props { userId?: string; onNavigateHome?: () => void }
 
 type WeightBucket = ReturnType<typeof aggregatePesos>["deliveries"];
 
@@ -62,7 +62,7 @@ const currentMonth = () => {
   return `${parts.find((part) => part.type === "year")?.value}-${parts.find((part) => part.type === "month")?.value}`;
 };
 
-const BillingSection: React.FC<Props> = ({ userId }) => {
+const BillingSection: React.FC<Props> = ({ userId, onNavigateHome }) => {
   const [billingPricingRemote, setBillingPricingRemote] = useState<BillingPricingRemote>();
 
   useEffect(() => {
@@ -148,6 +148,7 @@ const BillingSection: React.FC<Props> = ({ userId }) => {
   return <div className="min-h-full bg-slate-100 px-3 py-4 sm:px-5 lg:px-7">
     <div className="mx-auto w-full max-w-7xl">
       <nav className="mb-4 flex gap-2 border-b border-slate-300" aria-label="Pestañas de Facturación">
+        {onNavigateHome && <button type="button" onClick={onNavigateHome} className="border-b-2 border-transparent px-3 py-2 text-sm font-bold text-slate-600 hover:text-slate-900">Volver a Inicio</button>}
         <button
           type="button"
           onClick={() => setActiveTab("activity")}

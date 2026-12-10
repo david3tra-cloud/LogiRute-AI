@@ -1499,6 +1499,7 @@ interface DeCASectionProps {
   onCloseModal?: (modal?: AppModal) => void;
   onCloseManager?: (returnView: DeCASubView) => void;
   onGoBack?: () => void;
+  onNavigateHome?: () => void;
   onNormalize?: (updates: { subView?: DeCASubView; selectedId?: string; modal?: AppModal }) => void;
   onBusyChange?: (isBusy: boolean) => void;
 }
@@ -1515,6 +1516,7 @@ const DeCASection: React.FC<DeCASectionProps> = ({
   onCloseModal,
   onCloseManager,
   onGoBack,
+  onNavigateHome,
   onNormalize,
   onBusyChange,
 }) => {
@@ -2359,12 +2361,12 @@ const DeCASection: React.FC<DeCASectionProps> = ({
     }
     if (empresaMergeAmbiguityRef.current) {
       messages.push(
-        "Hay empresas locales con cambios que no coinciden de forma unívoca con las remotas; se conserva el respaldo local. Revísalas manualmente.",
+        "Hay empresas locales cuya coincidencia con las remotas requiere revisión manual; se conserva el respaldo local.",
       );
     }
     if (companyUnsyncedRowsRef.current.length > 0) {
       messages.push(
-        `Hay ${companyUnsyncedRowsRef.current.length} empresas locales sin confirmación remota. No se han eliminado: revísalas por identidad en la lista de revisión.`,
+        `Hay ${companyUnsyncedRowsRef.current.length} empresas locales que requieren revisión. No se han eliminado: decide si descartarlas o subirlas.`,
       );
     }
     return messages.join(" ");
@@ -3126,14 +3128,28 @@ const DeCASection: React.FC<DeCASectionProps> = ({
       return;
     }
 
+    let verificationId = row.id;
+    const storedIdMap = loadEmpresaIdMap(userId);
+    const visitedIds = new Set<string>();
+    while (
+      storedIdMap[verificationId] &&
+      storedIdMap[verificationId] !== verificationId &&
+      !visitedIds.has(verificationId)
+    ) {
+      visitedIds.add(verificationId);
+      verificationId = storedIdMap[verificationId];
+    }
+
     // Confirmación individual decisiva: una omisión de la lista paginada no
     // habilita esta acción; la ausencia se verifica por id + usuario.
     let individualRow = null;
     let individualCheckError: unknown = null;
-    try {
-      individualRow = await getEmpresaRowByIdForUser(row.id, userId);
-    } catch (error) {
-      individualCheckError = error;
+    if (isUuid(verificationId)) {
+      try {
+        individualRow = await getEmpresaRowByIdForUser(verificationId, userId);
+      } catch (error) {
+        individualCheckError = error;
+      }
     }
 
     if (!(await stillValid())) {
@@ -3154,7 +3170,7 @@ const DeCASection: React.FC<DeCASectionProps> = ({
       );
       return;
     }
-    if (remoteIds.has(row.id)) {
+    if (remoteIds.has(verificationId)) {
       setCompanyUpdateError(
         `La empresa con id ${row.id} existe en el servidor según la lectura vigente: no es una copia local y no se ha eliminado nada.`,
       );
@@ -3162,7 +3178,10 @@ const DeCASection: React.FC<DeCASectionProps> = ({
     }
     if (
       readEmpresaJournal(userId).some(
-        (op) => op.localId === row.id || op.targetId === row.id,
+        (op) =>
+          op.localId === row.id ||
+          op.targetId === row.id ||
+          op.targetId === verificationId,
       )
     ) {
       setCompanyUpdateError(
@@ -3173,7 +3192,7 @@ const DeCASection: React.FC<DeCASectionProps> = ({
 
     if (
       !window.confirm(
-        `¿Eliminar la copia local de "${row.nombre}" (id ${row.id})? Es una copia local sin confirmación remota; no se enviará ninguna eliminación al servidor.`,
+        `¿Descartar la copia local de "${row.nombre}" (id ${row.id})? No se enviará ninguna eliminación al servidor.`,
       )
     ) {
       return;
@@ -3224,6 +3243,55 @@ const DeCASection: React.FC<DeCASectionProps> = ({
     companyUnsyncedRowsRef.current = remaining;
     setCompanyUnsyncedRows(remaining);
     setCompanySyncNotice(composeCompanySyncNotice(userId));
+  };
+
+  const uploadLocalUnsyncedCopy = async (
+    row: EmpresaHabitual,
+  ): Promise<void> => {
+    const userId = companyUserIdRef.current;
+    if (!userId || !(await empresaSessionMatches(userId))) {
+      setCompanyUpdateError("Inicia sesión con la cuenta propietaria para subir esta empresa.");
+      return;
+    }
+    const saved = await updateCompanies(companiesRef.current, [row.id]);
+    if (!saved || companyUserIdRef.current !== userId || !(await empresaSessionMatches(userId))) return;
+
+    let targetId = row.id;
+    const idMap = loadEmpresaIdMap(userId);
+    const visited = new Set<string>();
+    while (idMap[targetId] && idMap[targetId] !== targetId && !visited.has(targetId)) {
+      visited.add(targetId);
+      targetId = idMap[targetId];
+    }
+    const currentRow = companiesRef.current.find((item) => item.id === targetId);
+    if (!currentRow) {
+      setCompanyUpdateError("No se encontró la empresa local después de preparar la subida; sigue pendiente de revisión.");
+      return;
+    }
+
+    try {
+      const remoteRows = await listUserEmpresasHabituales();
+      if (!(await empresaSessionMatches(userId)) || companyUserIdRef.current !== userId) return;
+      const confirmed = remoteRows.some(
+        (remote) => remote.id === currentRow.id && payloadMatchesEmpresaRow(empresaPayloadFrom(currentRow), remote),
+      );
+      if (!confirmed) {
+        setCompanyUpdateError(`No se pudo confirmar la subida de "${row.nombre}". Se conserva en la lista de revisión.`);
+        return;
+      }
+      remoteEmpresaIdsRef.current.add(currentRow.id);
+      const syncedIds = loadEmpresaSyncedIds(userId);
+      if (!saveEmpresaSyncedIds([...syncedIds.ids.filter((id) => id !== row.id), currentRow.id], userId)) {
+        setCompanyStorageWarning(true);
+      }
+      const remaining = companyUnsyncedRowsRef.current.filter((item) => item.id !== row.id);
+      companyUnsyncedRowsRef.current = remaining;
+      setCompanyUnsyncedRows(remaining);
+      setCompanySyncNotice(composeCompanySyncNotice(userId));
+      setCompanyUpdateError("");
+    } catch (error) {
+      setCompanyUpdateError(`No se pudo confirmar la subida de "${row.nombre}". Sigue pendiente de revisión. ${empresaErrorMessage(error)}`);
+    }
   };
 
   useEffect(() => {
@@ -6389,6 +6457,11 @@ const DeCASection: React.FC<DeCASectionProps> = ({
           aria-label="Secciones DeCAs"
           className="mb-5 flex gap-2 border-b border-slate-200"
         >
+          {onNavigateHome && (
+            <button type="button" onClick={onNavigateHome} className="border-b-2 border-transparent px-3 py-2 text-sm font-bold text-slate-600 hover:text-slate-900">
+              Volver a Inicio
+            </button>
+          )}
           <button
             type="button"
             onClick={() => navigateToView("list")}
@@ -6427,7 +6500,8 @@ const DeCASection: React.FC<DeCASectionProps> = ({
             {companyLoadError}
           </p>
         )}
-        {companySyncNotice && (
+        {companySyncNotice &&
+          !(transportistaSyncEnabled && companyUnsyncedRows.length === 0) && (
           <p
             role="status"
             className="mb-4 rounded-lg bg-amber-50 p-3 text-sm text-amber-900"
@@ -6439,10 +6513,9 @@ const DeCASection: React.FC<DeCASectionProps> = ({
           <div className="mb-4 rounded-lg border border-orange-300 bg-orange-50 p-3 text-sm text-orange-900">
             <p className="font-bold">
               {companyUnsyncedRows.length === 1
-                ? "1 empresa local sin confirmación remota."
-                : `${companyUnsyncedRows.length} empresas locales sin confirmación remota.`}{" "}
-              No se han eliminado: revísalas por identidad (id, nombre,
-              dirección), nunca por nombre o código postal.
+                ? "1 empresa local no coincide con claridad con la lista remota."
+                : `${companyUnsyncedRows.length} empresas locales no coinciden con claridad con la lista remota.`}{" "}
+              Revisa cada diferencia y elige qué hacer.
             </p>
             <ul className="mt-2 space-y-2">
               {companyUnsyncedRows.map((row) => (
@@ -6461,7 +6534,14 @@ const DeCASection: React.FC<DeCASectionProps> = ({
                     onClick={() => void removeLocalUnsyncedCopy(row)}
                     className="shrink-0 self-start rounded-lg border border-red-300 px-3 py-1 font-bold text-red-700 transition hover:bg-red-50 sm:self-auto"
                   >
-                    Eliminar copia local
+                    Descartar copia local
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void uploadLocalUnsyncedCopy(row)}
+                    className="shrink-0 self-start rounded-lg border border-blue-300 px-3 py-1 font-bold text-blue-800 transition hover:bg-blue-50 sm:self-auto"
+                  >
+                    Subir a la nube
                   </button>
                 </li>
               ))}
@@ -6544,15 +6624,15 @@ const DeCASection: React.FC<DeCASectionProps> = ({
 
         {view === "carriers" && (
           <>
-            <p role="status" className="mb-3 text-sm text-slate-600">
-              {isMigratingTransportistas
-                ? "Migrando transportistas..."
-                : transportistaSyncEnabled
-                  ? hasPendingTransportistaChanges
+            {(!transportistaSyncEnabled || hasPendingTransportistaChanges || isMigratingTransportistas) && (
+              <p role="status" className="mb-3 text-sm text-slate-600">
+                {isMigratingTransportistas
+                  ? "Migrando transportistas..."
+                  : transportistaSyncEnabled
                     ? "Hay cambios locales pendientes o con error."
-                    : "Sincronización activada."
-                  : "Sincronización no activada; los cambios se guardan localmente."}
-            </p>
+                    : "Sincronización no activada; los cambios se guardan localmente."}
+              </p>
+            )}
             {transportistaLoadError && (
               <p
                 role="status"
@@ -6569,7 +6649,7 @@ const DeCASection: React.FC<DeCASectionProps> = ({
                 {transportistaSyncError}
               </p>
             )}
-            <div className="mb-4">
+            {(!transportistaSyncEnabled || hasPendingTransportistaChanges || isMigratingTransportistas) && <div className="mb-4">
               <button
                 type="button"
                 onClick={() => {
@@ -6589,7 +6669,7 @@ const DeCASection: React.FC<DeCASectionProps> = ({
                     ? "Reintentar sincronización"
                     : "Migrar y activar sincronización"}
               </button>
-            </div>
+            </div>}
             <TransportistasManager
               transportistas={transportistas}
               onChange={updateTransportistas}

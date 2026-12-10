@@ -509,11 +509,19 @@ async function getNavState(page: Page): Promise<LogiRouteNavState | null> {
 
 /** Click a main navigation button by its visible text. */
 async function clickNav(page: Page, label: string) {
-  await page
+  const navTarget = page
     .getByRole("button", { name: label, exact: true })
     .or(page.getByRole("link", { name: label, exact: true }))
-    .first()
-    .click();
+    .first();
+  if (await navTarget.isVisible({ timeout: 500 }).catch(() => false)) {
+    await navTarget.click();
+  } else {
+    const state = await getNavState(page);
+    if (state?.module !== "home") {
+      await page.getByRole("button", { name: "LogiRute: volver a Inicio" }).click();
+    }
+    await page.getByRole("button").filter({ hasText: label }).first().click();
+  }
   await page.waitForTimeout(150);
 }
 
@@ -604,7 +612,7 @@ test.describe("T1 — Secuencia principal Inicio→Rutas→DeCAs→detalle→Atr
       throw new Error(`T1: Estado DeCAs inválido: ${JSON.stringify(stateDecas)}`);
     }
     expect(stateDecas.module).toBe("decas");
-    expect(stateDecas.depth).toBe(2);
+    expect(stateDecas.depth).toBe(3);
     expect(stateDecas.subView).toBe("list");
 
     // — Detalle: abre el primer DeCA de la lista
@@ -626,7 +634,7 @@ test.describe("T1 — Secuencia principal Inicio→Rutas→DeCAs→detalle→Atr
     }
     expect(stateDetail.module).toBe("decas");
     expect(stateDetail.subView).toBe("detail");
-    expect(stateDetail.depth).toBe(3);
+    expect(stateDetail.depth).toBe(4);
 
     // — Atrás → lista DeCAs
     await page.goBack();
@@ -648,8 +656,11 @@ test.describe("T1 — Secuencia principal Inicio→Rutas→DeCAs→detalle→Atr
         `T1: Estado tras volver a Rutas inválido: ${JSON.stringify(stateBackRutas)}`,
       );
     }
-    expect(stateBackRutas.module).toBe("routes");
-    await expect(page.getByText(/Rutas|routes/i).first()).toBeVisible({ timeout: 5_000 });
+    expect(stateBackRutas.module).toBe("home");
+
+    await page.goBack();
+    const stateBackToRutas = await getNavState(page);
+    expect(stateBackToRutas?.module).toBe("routes");
 
     // — Atrás → Inicio
     await page.goBack();
@@ -1075,7 +1086,7 @@ test.describe("T7 — Secuencia X/Cancelar → Atrás → Adelante coherente", (
       throw new Error("T7: Estado nulo tras retroceder a Rutas");
     }
     expect(stateBackToRutas.modal).toBeUndefined();
-    expect(stateBackToRutas.module).toBe("routes");
+    expect(stateBackToRutas.module).toBe("home");
 
     // Adelante → DeCAs
     await page.goForward();
@@ -1126,7 +1137,7 @@ test.describe("T8 — Cierre de Empresas y Transportistas", () => {
 
     await page.goBack();
     await expect.poll(() => getNavState(page)).toMatchObject({
-      module: "routes",
+      module: "home",
     });
   });
 
@@ -1163,7 +1174,7 @@ test.describe("T8 — Cierre de Empresas y Transportistas", () => {
 
     await page.goBack();
     await expect.poll(() => getNavState(page)).toMatchObject({
-      module: "routes",
+      module: "home",
     });
   });
 });
@@ -1233,7 +1244,7 @@ test.describe("T9 — Empresas → Transportistas → cerrar → Empresas → ce
     });
     await page.goBack();
     await expect.poll(() => getNavState(page)).toMatchObject({
-      module: "routes",
+      module: "home",
     });
 
     await page.goForward();
