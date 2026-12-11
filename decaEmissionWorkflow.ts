@@ -8,7 +8,6 @@ import {
   EmissionReservationGate,
   prepareAndReserveDeCA,
 } from "./decaEmissionPreparation";
-import type { DeCAEmissionOutcome } from "./decaEmissionBatch";
 
 type WorkflowResult =
   | { status: "emitted"; message: string; row?: DecaRow }

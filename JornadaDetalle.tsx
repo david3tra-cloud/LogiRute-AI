@@ -1,4 +1,3 @@
-import React from "react";
 import { Delivery, DeliveryStatus, DeliveryType } from "./types";
 import { orderedStops, pesoKgDeParada } from "./jornadaMetricas.mjs";
 

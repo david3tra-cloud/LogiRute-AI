@@ -6,7 +6,6 @@ import React, {
   useRef,
 } from "react";
 import { useAppNavigation } from "./useAppNavigation";
-import { AppModule } from "./navigationHistory";
 import {
   ArrowLeft,
   ArrowUpRight,
@@ -16,7 +15,6 @@ import {
   Plus,
   Loader2,
   X,
-  MapPin,
   Mic,
   Power,
   LogOut,
@@ -71,7 +69,6 @@ import {
 import { userStorageKey } from "./destinatariosService";
 import { RouteCloudPanel } from "./RouteCloudPanel";
 import { loadRouteSnapshot, saveRouteSnapshot } from "./routeSnapshotStorage";
-import { computeRouteFingerprint } from "./registroJornadasService";
 import type { RemoteRoute } from "./rutasSupabaseService";
 import { RegistroNubeModal as RegistroModal } from "./RegistroNubeModal";
 import { parseLecturaKm, validateLecturasKm } from "./jornadaMetricas.mjs";
@@ -512,7 +509,7 @@ const App: React.FC = () => {
   const initialLocationInputRef = useRef("");
   const [parsingMessage, setParsingMessage] = useState<string | null>(null);
   const [isListening, setIsListening] = useState(false);
-  const [isAppClosed, setIsAppClosed] = useState(false);
+  const [isAppClosed] = useState(false);
   const isAppClosedRef = useRef(isAppClosed);
   isAppClosedRef.current = isAppClosed;
   const [isClosingJornada, setIsClosingJornada] = useState(false);

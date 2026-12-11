@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import { useState } from "react";
 import { ChevronDown, ChevronUp, MapPin, QrCode } from "lucide-react";
 import type { DeCA } from "./types";
 
