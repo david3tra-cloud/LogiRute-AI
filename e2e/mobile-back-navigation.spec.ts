@@ -276,7 +276,11 @@ test.beforeEach(async ({ context, page }, testInfo) => {
       await route.fulfill({
         status: 200,
         contentType: "application/json",
-        headers: { "access-control-allow-origin": "*", "content-range": "0-0/1" },
+        headers: {
+          "access-control-allow-origin": "*",
+          "access-control-expose-headers": "content-range",
+          "content-range": "0-0/1",
+        },
         body: JSON.stringify([
           {
             id: "11111111-1111-1111-1111-111111111111",
@@ -1171,7 +1175,11 @@ test.describe("T7 — Secuencia X/Cancelar → Atrás → Adelante coherente", (
         await route.fulfill({
           status: 200,
           contentType: "application/json",
-          headers: { "access-control-allow-origin": "*", "content-range": "0-0/1" },
+          headers: {
+            "access-control-allow-origin": "*",
+            "access-control-expose-headers": "content-range",
+            "content-range": "0-0/1",
+          },
           body: JSON.stringify([emittedDeca]),
         });
       },
