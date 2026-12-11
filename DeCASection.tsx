@@ -1113,6 +1113,8 @@ const TRANSPORTISTAS_STORAGE_KEY = "logiroute_transportistas_v1";
 const DECA_PENDING_DELETES_STORAGE_KEY =
   "transport_app_decas_pending_deletes_v1";
 const DECA_REMOTE_IDS_STORAGE_KEY = "transport_app_decas_remote_ids_v1";
+const DECA_LIST_LIMIT = 1000;
+const PURGED_DECA_MESSAGE = "Esta DeCA superó los 15 días y se eliminó";
 const TRANSPORTISTAS_DELETES_STORAGE_KEY =
   "logiroute_transportistas_pending_deletes_v1";
 const TRANSPORTISTAS_PENDING_SYNC_STORAGE_KEY =
@@ -1407,23 +1409,83 @@ const isActiveLocalDeCA = (value: unknown): value is DeCA => {
   );
 };
 
-const loadDecas = (userId?: string): DeCA[] => {
-  if (!userId) return [];
-  try {
-    const saved = localStorage.getItem(userStorageKey(STORAGE_KEY, userId));
-    const parsed: unknown = saved ? JSON.parse(saved) : [];
-    if (!Array.isArray(parsed)) return [];
-    const pendingIds = new Set(
-      readRemoteDecaReferences(DECA_PENDING_DELETES_STORAGE_KEY)
-        .filter((item) => item.userId === userId)
-        .map((item) => item.id),
-    );
-    return parsed.filter(
+const loadDecas = (
+  userId?: string | null,
+  migrateLegacy = false,
+): { items: DeCA[]; error: boolean } => {
+  if (!userId) return { items: [], error: false };
+  let items: unknown[] = [];
+  const pendingIds = new Set(
+    readRemoteDecaReferences(DECA_PENDING_DELETES_STORAGE_KEY)
+      .filter((item) => item.userId === userId)
+      .map((item) => item.id),
+  );
+  const visibleItems = () =>
+    items.filter(
       (item): item is DeCA =>
         isActiveLocalDeCA(item) && !pendingIds.has(item.id),
     );
-  } catch {
-    return [];
+  try {
+    const key = userStorageKey(STORAGE_KEY, userId);
+    const saved = localStorage.getItem(key);
+    const parsed: unknown = saved === null ? [] : JSON.parse(saved);
+    if (!Array.isArray(parsed)) throw new Error("Datos locales de DeCAs inválidos.");
+    items = parsed;
+
+    const legacy = migrateLegacy ? localStorage.getItem(STORAGE_KEY) : null;
+    if (legacy !== null) {
+      const parsedLegacy: unknown = JSON.parse(legacy);
+      if (!Array.isArray(parsedLegacy)) {
+        throw new Error("Datos antiguos de DeCAs inválidos.");
+      }
+
+      const merged: unknown[] = [];
+      const indexes = new Map<string, number>();
+      for (const item of [...parsedLegacy, ...items]) {
+        if (!item || typeof item !== "object" || !("id" in item) ||
+            typeof item.id !== "string" || !item.id.trim()) {
+          merged.push(item);
+          continue;
+        }
+        const index = indexes.get(item.id);
+        if (index === undefined) {
+          indexes.set(item.id, merged.length);
+          merged.push(item);
+          continue;
+        }
+        const previous = merged[index];
+        if (!previous || typeof previous !== "object") continue;
+        const previousDate = "updatedAt" in previous && typeof previous.updatedAt === "string"
+          ? Date.parse(previous.updatedAt) : NaN;
+        const itemDate = "updatedAt" in item && typeof item.updatedAt === "string"
+          ? Date.parse(item.updatedAt) : NaN;
+        merged[index] = Number.isFinite(previousDate) &&
+          (!Number.isFinite(itemDate) || previousDate > itemDate)
+          ? { ...item, ...previous }
+          : { ...previous, ...item };
+      }
+      items = merged;
+      const serialized = JSON.stringify(items);
+      localStorage.setItem(key, serialized);
+      if (localStorage.getItem(key) !== serialized) {
+        throw new Error("No se pudo verificar la migración de DeCAs.");
+      }
+      if (localStorage.getItem(STORAGE_KEY) !== legacy) {
+        throw new Error("Los datos antiguos de DeCAs cambiaron durante la migración.");
+      }
+      localStorage.removeItem(STORAGE_KEY);
+    }
+
+    return {
+      items: visibleItems(),
+      error: false,
+    };
+  } catch (error) {
+    console.error("No se pudieron cargar o migrar los DeCAs locales.", error);
+    return {
+      items: visibleItems(),
+      error: true,
+    };
   }
 };
 
@@ -1607,7 +1669,12 @@ const DeCASection: React.FC<DeCASectionProps> = ({
   const [editingPlateId, setEditingPlateId] = useState<string | null>(null);
   const [plateEditValue, setPlateEditValue] = useState("");
   const [plateManagerMessage, setPlateManagerMessage] = useState("");
-  const [decas, setDecas] = useState<DeCA[]>(loadDecas);
+  const [initialDecaLoad] = useState(() => loadDecas(sessionUserId));
+  const [decas, setDecas] = useState<DeCA[]>(initialDecaLoad.items);
+  const [decaStorageError, setDecaStorageError] = useState(initialDecaLoad.error);
+  const decaStorageOwnerRef = useRef(sessionUserId);
+  const decaStorageBlockedRef = useRef(initialDecaLoad.error);
+  const decaLegacyPromptedUserRef = useRef<string | null>(null);
   const [addingDeCAIds, setAddingDeCAIds] = useState<string[]>([]);
   const addingDeCAIdsRef = useRef(new Set<string>());
   const [routeAddMessages, setRouteAddMessages] = useState<
@@ -1936,6 +2003,7 @@ const DeCASection: React.FC<DeCASectionProps> = ({
   const manuallyEditedFieldsRef = useRef(new Set<keyof DeCAForm>());
   const remoteDecaIdsRef = useRef(new Set<string>());
   const remoteDecaUserIdRef = useRef<string | null>(null);
+  const purgedDecaIdsRef = useRef(new Set<string>());
   const pendingDecaInsertIdsRef = useRef(new Set<string>());
   const deletedPendingInsertIdsRef = useRef(new Set<string>());
   const newDecaInsertInProgressRef = useRef(false);
@@ -2183,30 +2251,77 @@ const DeCASection: React.FC<DeCASectionProps> = ({
   }, [view, selectedId]);
 
   useEffect(() => {
-    if (remoteLoading) return;
+    let loaded: ReturnType<typeof loadDecas> | undefined;
+    if (decaStorageOwnerRef.current !== sessionUserId) {
+      decaStorageOwnerRef.current = sessionUserId;
+      decaLegacyPromptedUserRef.current = null;
+      loaded = loadDecas(sessionUserId);
+      decaStorageBlockedRef.current = loaded.error;
+    }
+
+    if (
+      sessionUserId &&
+      !decaStorageBlockedRef.current &&
+      decaLegacyPromptedUserRef.current !== sessionUserId
+    ) {
+      decaLegacyPromptedUserRef.current = sessionUserId;
+      try {
+        if (
+          localStorage.getItem(STORAGE_KEY) !== null &&
+          window.confirm(
+            "Hay DeCAs antiguos en este dispositivo sin propietario identificado. ¿Son tuyos y quieres asignarlos a tu cuenta?",
+          )
+        ) {
+          loaded = loadDecas(sessionUserId, true);
+          decaStorageBlockedRef.current = loaded.error;
+        }
+      } catch (error) {
+        console.error("No se pudieron consultar los DeCAs antiguos.", error);
+        decaStorageBlockedRef.current = true;
+        setDecaStorageError(true);
+      }
+    }
+
+    if (loaded) {
+      setDecas(loaded.items);
+      setDecaStorageError(decaStorageBlockedRef.current);
+      skipNextDecaStorageWriteRef.current = true;
+    }
+  }, [sessionUserId]);
+
+  useEffect(() => {
     if (skipNextDecaStorageWriteRef.current) {
       skipNextDecaStorageWriteRef.current = false;
       return;
     }
+    if (remoteLoading || !sessionUserId || decaStorageBlockedRef.current) return;
     try {
       localStorage.setItem(
-        STORAGE_KEY,
+        userStorageKey(STORAGE_KEY, sessionUserId),
         JSON.stringify(decas.filter(isActiveLocalDeCA)),
       );
-    } catch {
-      // La sección sigue siendo utilizable aunque el navegador no permita persistir.
+    } catch (error) {
+      console.error("No se pudieron guardar los DeCAs locales.", error);
+      setDecaStorageError(true);
     }
-  }, [decas, remoteLoading]);
+  }, [decas, remoteLoading, sessionUserId]);
 
   useEffect(() => {
     let isCurrent = true;
 
     const loadRemoteDecas = async () => {
+      if (!sessionUserId) {
+        setRemoteLoading(false);
+        setRemoteError(false);
+        return;
+      }
+      setRemoteLoading(true);
       try {
         const userId = await getCurrentUserId();
-        if (!userId) {
+        if (!userId || userId !== sessionUserId) {
           throw new Error("No hay una sesión autenticada para cargar DeCAs.");
         }
+        if (!isCurrent) return;
 
         remoteDecaUserIdRef.current = userId;
         remoteDecaIdsRef.current = new Set(
@@ -2214,10 +2329,33 @@ const DeCASection: React.FC<DeCASectionProps> = ({
             .filter((item) => item.userId === userId)
             .map((item) => item.id),
         );
+        purgedDecaIdsRef.current = new Set();
+        const knownRemoteIds = new Set(remoteDecaIdsRef.current);
+        const insertsAtLoad = new Set(pendingDecaInsertIdsRef.current);
+        const pendingBeforeLoad = readRemoteDecaReferences(
+          DECA_PENDING_DELETES_STORAGE_KEY,
+        ).filter((item) => item.userId === userId);
 
-        await retryPendingDecaDeletes(userId, makeDecaDeletionDeps());
         const rows = await listUserDecas();
         if (!isCurrent) return;
+
+        const remoteIds = new Set(rows.map((row) => row.id));
+        for (const id of pendingDecaInsertIdsRef.current) insertsAtLoad.add(id);
+        const completeList = rows.length < DECA_LIST_LIMIT;
+        if (completeList) {
+          for (const id of knownRemoteIds) {
+            if (!remoteIds.has(id)) purgedDecaIdsRef.current.add(id);
+          }
+          for (const reference of pendingBeforeLoad) {
+            if (
+              !remoteIds.has(reference.id) &&
+              !removePendingDecaDelete(reference)
+            ) {
+              console.error("No se pudo retirar una baja pendiente de DeCA.");
+              setDecaStorageError(true);
+            }
+          }
+        }
 
         const tombstoneIds = new Set<string>();
         const remoteDecas: DeCA[] = [];
@@ -2252,11 +2390,20 @@ const DeCASection: React.FC<DeCASectionProps> = ({
             (item) =>
               isActiveLocalDeCA(item) &&
               !tombstoneIds.has(item.id) &&
-              !pendingIds.has(item.id),
+              !pendingIds.has(item.id) &&
+              !(
+                completeList &&
+                knownRemoteIds.has(item.id) &&
+                !remoteIds.has(item.id) &&
+                item.estado !== "EMITIENDO" &&
+                !insertsAtLoad.has(item.id) &&
+                !pendingDecaInsertIdsRef.current.has(item.id)
+              ),
           );
 
           for (const remoteDeCA of remoteDecas) {
             const remoteId = remoteDeCA.id;
+            if (pendingIds.has(remoteId)) continue;
             if (!remoteId?.trim()) {
               merged.push(remoteDeCA);
               continue;
@@ -2298,6 +2445,7 @@ const DeCASection: React.FC<DeCASectionProps> = ({
         });
 
         const { completedIds } = await retryPendingDecaDeletes(userId, makeDecaDeletionDeps());
+        if (!isCurrent) return;
         if (completedIds.length > 0) {
           const completed = new Set(completedIds);
           setDecas((current) =>
@@ -2318,7 +2466,7 @@ const DeCASection: React.FC<DeCASectionProps> = ({
     return () => {
       isCurrent = false;
     };
-  }, []);
+  }, [sessionUserId]);
 
   const readEmpresaJournal = (
     userId = companyUserIdRef.current,
@@ -5266,6 +5414,14 @@ const DeCASection: React.FC<DeCASectionProps> = ({
 
   const handleSave = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (!selectedDeCA && (formModeRef.current === "existing" || selectedId)) {
+      alert(
+        selectedId && purgedDecaIdsRef.current.has(selectedId)
+          ? PURGED_DECA_MESSAGE
+          : "No se puede guardar: el DeCA ya no está disponible.",
+      );
+      return;
+    }
     if (!selectedDeCA && newDecaInsertInProgressRef.current) return;
     if (selectedDeCA && remoteEditInProgressRef.current) return;
     if (selectedDeCA && !isSelectedDeCADraft) {
@@ -5346,14 +5502,20 @@ const DeCASection: React.FC<DeCASectionProps> = ({
               const currentRow = rows.find((row) => row.id === supabaseId);
               if (currentRow?.deleted_at === null) {
                 integrateRemoteDeCA(currentRow);
-              } else {
+              } else if (currentRow || rows.length < DECA_LIST_LIMIT) {
                 setDecas((current) =>
                   current.filter((deca) => deca.id !== supabaseId),
                 );
               }
-              alert(
-                "No se pudieron guardar los cambios: el DeCA ya no está en borrador o fue eliminado desde otro dispositivo.",
-              );
+              if (!currentRow && rows.length < DECA_LIST_LIMIT) {
+                alert(PURGED_DECA_MESSAGE);
+              } else if (!currentRow) {
+                alert("No se pudo confirmar el estado remoto del DeCA; se conservan los cambios locales.");
+              } else {
+                alert(
+                  "No se pudieron guardar los cambios: el DeCA ya no está en borrador o fue eliminado desde otro dispositivo.",
+                );
+              }
             }
           } catch (error) {
             console.error(
@@ -6693,6 +6855,15 @@ const DeCASection: React.FC<DeCASectionProps> = ({
           </p>
         )}
 
+        {view === "list" && decaStorageError && (
+          <p
+            className="border-y border-amber-200 bg-amber-50 px-5 py-6 text-center text-sm text-amber-900"
+            role="status"
+          >
+            No se pudieron cargar o guardar los DeCAs locales. Revisa el almacenamiento del navegador.
+          </p>
+        )}
+
         {view === "list" && !remoteLoading && (
           <>
             <div className="mb-3 flex flex-col justify-between gap-2 sm:flex-row sm:items-end sm:gap-4">
@@ -7976,7 +8147,7 @@ const DeCASection: React.FC<DeCASectionProps> = ({
               <div className="mb-5 flex items-center gap-3">
                 <FileText className="text-blue-700" size={22} />
                 <h1 className="text-xl font-black text-slate-900">
-                  {selectedDeCA ? "Editar DeCA" : "Nuevo DeCA"}
+                  {selectedDeCA || selectedId ? "Editar DeCA" : "Nuevo DeCA"}
                 </h1>
               </div>
               <form onSubmit={handleSave} className="grid gap-4 sm:grid-cols-2">
@@ -8862,7 +9033,7 @@ const DeCASection: React.FC<DeCASectionProps> = ({
                   >
                     {selectedDeCA && isRemoteEditSaving
                       ? "Actualizando..."
-                      : selectedDeCA
+                      : selectedDeCA || selectedId
                         ? "Guardar cambios"
                         : "Guardar borrador"}
                   </button>
