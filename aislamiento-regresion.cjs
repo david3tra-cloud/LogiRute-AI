@@ -218,8 +218,8 @@ test("la cache de DeCAs usa la clave del usuario y filtra pendientes por propiet
   const s = f.subject;
   const row = { id: "deca-1", deleted_at: null };
   f.store.set(s.DECAS_STORAGE_KEY, JSON.stringify([row]));
-  assert.equal(s.loadDecas().length, 0, "sin sesión no se lee la reserva global");
-  assert.equal(s.loadDecas(userB).length, 0, "B no hereda la reserva global");
+  assert.equal(s.loadDecas().items.length, 0, "sin sesión no se lee la reserva global");
+  assert.equal(s.loadDecas(userB).items.length, 0, "B no hereda la reserva global sin confirmación");
   f.store.set(s.userStorageKey(s.DECAS_STORAGE_KEY, userA), JSON.stringify([row]));
   f.store.set(s.userStorageKey(s.DECAS_STORAGE_KEY, userB), JSON.stringify([row]));
   // Pendiente de borrado de A en la clave global (etiquetado por userId).
@@ -227,8 +227,8 @@ test("la cache de DeCAs usa la clave del usuario y filtra pendientes por propiet
     s.DECA_PENDING_DELETES_STORAGE_KEY,
     JSON.stringify([{ id: "deca-1", userId: userA }]),
   );
-  assert.equal(s.loadDecas(userA).length, 0, "el pendiente propio sí filtra");
-  assert.equal(s.loadDecas(userB).length, 1, "el pendiente de A no afecta a B");
+  assert.equal(s.loadDecas(userA).items.length, 0, "el pendiente propio sí filtra");
+  assert.equal(s.loadDecas(userB).items.length, 1, "el pendiente de A no afecta a B");
 });
 
 test("transportistas, matrículas y pendientes: B no procesa los datos de A", () => {

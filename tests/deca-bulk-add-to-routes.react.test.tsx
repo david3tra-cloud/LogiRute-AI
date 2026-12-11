@@ -155,6 +155,133 @@ beforeEach(() => {
   });
 });
 
+describe("DeCASection local storage", () => {
+  const globalKey = "transport_app_decas";
+  const userKey = `${globalKey}:${TEST_USER_ID}`;
+  const renderSection = (userId: string | null) =>
+    render(
+      <DeCASection
+        isDeCAInRoutes={() => false}
+        onAddToRoutes={vi.fn()}
+        sessionUserId={userId}
+        navSubView="list"
+      />,
+    );
+
+  it("migrates and merges legacy data without duplicating IDs", async () => {
+    const legacy = makeDeCA("legacy");
+    const duplicate = { ...makeDeCA("duplicate"), notas: "Nota antigua" };
+    const newer = {
+      ...duplicate,
+      destinatario: "Destinatario actualizado",
+      updatedAt: "2026-02-01T00:00:00.000Z",
+    };
+    const scoped = makeDeCA("scoped");
+    localStorage.setItem(globalKey, JSON.stringify([legacy, duplicate]));
+    localStorage.setItem(userKey, JSON.stringify([newer, scoped]));
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+
+    renderSection(TEST_USER_ID);
+
+    await screen.findByText("Destinatario legacy");
+    expect(confirm).toHaveBeenCalledOnce();
+    await waitFor(() => {
+      const saved = JSON.parse(localStorage.getItem(userKey) ?? "null") as DeCA[];
+      expect(saved).toHaveLength(3);
+      expect(saved.find((item) => item.id === "legacy")).toEqual(legacy);
+      expect(saved.find((item) => item.id === "duplicate")).toEqual(newer);
+      expect(saved.find((item) => item.id === "scoped")).toEqual(scoped);
+      expect(localStorage.getItem(globalKey)).toBeNull();
+    });
+  });
+
+  it("loads and persists the authenticated user's local data when the remote load fails", async () => {
+    const local = makeDeCA("local");
+    localStorage.setItem(userKey, JSON.stringify([local]));
+    mocks.listUserDecas.mockRejectedValue(new Error("sin conexión"));
+    vi.spyOn(console, "error").mockImplementation(() => {});
+
+    renderSection(TEST_USER_ID);
+
+    await screen.findByText("Destinatario local");
+    await screen.findByText(/No se han podido cargar tus DeCAs desde el servidor/);
+    await waitFor(() => expect(JSON.parse(localStorage.getItem(userKey) ?? "null")).toEqual([local]));
+    expect(localStorage.getItem(globalKey)).toBeNull();
+  });
+
+  it("does not read, migrate, or write DeCAs without a session", async () => {
+    const legacy = JSON.stringify([makeDeCA("legacy")]);
+    localStorage.setItem(globalKey, legacy);
+
+    renderSection(null);
+
+    await waitFor(() => expect(screen.queryByText("Cargando DeCAs...")).toBeNull());
+    expect(screen.queryByText("Destinatario legacy")).toBeNull();
+    expect(localStorage.getItem(globalKey)).toBe(legacy);
+    expect(localStorage.getItem(userKey)).toBeNull();
+    expect(mocks.listUserDecas).not.toHaveBeenCalled();
+  });
+
+  it("leaves legacy data untouched when the user declines ownership", async () => {
+    const legacy = JSON.stringify([makeDeCA("legacy")]);
+    localStorage.setItem(globalKey, legacy);
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+
+    renderSection(TEST_USER_ID);
+
+    await waitFor(() => expect(mocks.listUserDecas).toHaveBeenCalled());
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(screen.queryByText("Destinatario legacy")).toBeNull();
+    expect(localStorage.getItem(globalKey)).toBe(legacy);
+    expect(JSON.parse(localStorage.getItem(userKey) ?? "[]")).toEqual([]);
+  });
+
+  it("keeps the legacy data and blocks writes if migration cannot be verified", async () => {
+    const legacy = JSON.stringify([makeDeCA("legacy")]);
+    localStorage.setItem(globalKey, legacy);
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    const getItem = Storage.prototype.getItem;
+    let reads = 0;
+    vi.spyOn(Storage.prototype, "getItem").mockImplementation(function (key) {
+      if (key === userKey && ++reads === 3) return null;
+      return getItem.call(this, key);
+    });
+    vi.spyOn(console, "error").mockImplementation(() => {});
+
+    renderSection(TEST_USER_ID);
+
+    await screen.findByText(/No se pudieron cargar o guardar los DeCAs locales/);
+    await waitFor(() => expect(screen.queryByText("Cargando DeCAs...")).toBeNull());
+    expect(localStorage.getItem(globalKey)).toBe(legacy);
+    expect(JSON.parse(getItem.call(localStorage, userKey) ?? "null")).toEqual(JSON.parse(legacy));
+  });
+
+  it("loads the new user's data without writing the previous user's data to it", async () => {
+    const otherUser = "other-user";
+    const otherKey = `${globalKey}:${otherUser}`;
+    localStorage.setItem(userKey, JSON.stringify([makeDeCA("first")]));
+    localStorage.setItem(otherKey, JSON.stringify([makeDeCA("second")]));
+    const { rerender } = renderSection(TEST_USER_ID);
+    await screen.findByText("Destinatario first");
+    await waitFor(() => expect(mocks.listUserDecas).toHaveBeenCalled());
+    mocks.getCurrentUserId.mockResolvedValue(otherUser);
+
+    rerender(
+      <DeCASection
+        isDeCAInRoutes={() => false}
+        onAddToRoutes={vi.fn()}
+        sessionUserId={otherUser}
+        navSubView="list"
+      />,
+    );
+
+    await screen.findByText("Destinatario second");
+    await waitFor(() => expect(JSON.parse(localStorage.getItem(otherKey) ?? "null")).toEqual([makeDeCA("second")]));
+    expect(screen.queryByText("Destinatario first")).toBeNull();
+    expect(JSON.parse(localStorage.getItem(userKey) ?? "null")).toEqual([makeDeCA("first")]);
+  });
+});
+
 describe("DeCASection bulk route addition", () => {
   it("counts only selected emitted DeCAs that are not already routed", async () => {
     const routedIds = new Set(["already-routed"]);
