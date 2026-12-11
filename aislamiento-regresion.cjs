@@ -89,7 +89,7 @@ collect(decaSectionSource, [
   "loadPendingTransportistaDeletes",
   "loadTransportistaPendingSync",
 ], { rename: { STORAGE_KEY: "DECAS_STORAGE_KEY" } });
-collect(serviceSource, ["DECA_COLUMNS", "listUserDecas"]);
+collect(serviceSource, ["DECA_COLUMNS", "DECA_PAGE_SIZE", "DECA_MAX_ROWS", "listUserDecas"]);
 for (const name of [
   "userStorageKey",
   "STORAGE_KEY",
@@ -132,7 +132,15 @@ const userA = "usuario-a";
 const userB = "usuario-b";
 
 function fixture() {
-  const state = { eqCalls: [], rows: [{ id: "1", user_id: userA }] };
+  const state = {
+    eqCalls: [],
+    orderCalls: [],
+    rangeCalls: [],
+    rows: [{ id: "1", user_id: userA }],
+    errorAt: null,
+    serverMax: Infinity,
+    countByFrom: {},
+  };
   const store = new Map();
   const localStorage = {
     getItem: (key) => (store.has(key) ? store.get(key) : null),
@@ -156,9 +164,26 @@ function fixture() {
         select: () => ({
           eq: (column, value) => {
             state.eqCalls.push({ table, column, value });
-            return {
-              returns: async () => ({ data: state.rows, error: null }),
+            const query = {
+              order: (name, options) => {
+                state.orderCalls.push([name, options.ascending]);
+                return query;
+              },
+              range: (from, to) => {
+                state.rangeCalls.push([from, to]);
+                return {
+                  returns: async () => state.errorAt === from
+                    ? { data: null, error: { message: "Fallo de página" }, count: null }
+                    : {
+                        data: state.rows.slice(from, Math.min(to + 1, from + state.serverMax)),
+                        error: null,
+                        count: Object.hasOwn(state.countByFrom, from)
+                          ? state.countByFrom[from] : state.rows.length,
+                      },
+                };
+              },
             };
+            return query;
           },
         }),
       }),
@@ -269,6 +294,65 @@ test("listUserDecas limita la consulta al propietario autenticado", async () => 
   ]);
   assert.equal(rows.length, 1);
   assert.deepEqual(f.subject.DECA_COLUMNS.split(",").slice(0, 2), ["id", "user_id"]);
+});
+
+test("listUserDecas concatena las páginas con orden estable y propietario", async () => {
+  const f = fixture();
+  f.state.rows = Array.from({ length: 401 }, (_, id) => ({ id: String(id), user_id: userA }));
+  const rows = await f.subject.listUserDecas();
+  assert.equal(rows.length, 401);
+  assert.deepEqual(Array.from(rows, (row) => row.id), f.state.rows.map((row) => row.id));
+  assert.deepEqual(f.state.rangeCalls, [[0, 199], [200, 399], [400, 599]]);
+  assert.deepEqual(f.state.orderCalls, [
+    ["created_at", true], ["id", true],
+    ["created_at", true], ["id", true],
+    ["created_at", true], ["id", true],
+  ]);
+  assert.equal(f.state.eqCalls.length, 3);
+  assert(f.state.eqCalls.every((call) => call.column === "user_id" && call.value === userA));
+});
+
+test("listUserDecas no devuelve resultados parciales si falla una página intermedia", async () => {
+  const f = fixture();
+  f.state.rows = Array.from({ length: 401 }, (_, id) => ({ id: String(id), user_id: userA }));
+  f.state.errorAt = 200;
+  await assert.rejects(f.subject.listUserDecas(), /No se pudieron cargar los DeCAs: Fallo de página/);
+  assert.deepEqual(f.state.rangeCalls, [[0, 199], [200, 399]]);
+});
+
+test("listUserDecas consulta una página vacía después de una página completa", async () => {
+  const f = fixture();
+  f.state.rows = Array.from({ length: 200 }, (_, id) => ({ id: String(id), user_id: userA }));
+  assert.equal((await f.subject.listUserDecas()).length, 200);
+  assert.deepEqual(f.state.rangeCalls, [[0, 199], [200, 399]]);
+});
+
+test("listUserDecas acepta 4999 filas, justo por debajo del límite", async () => {
+  const f = fixture();
+  f.state.rows = Array.from({ length: 4999 }, (_, id) => ({ id: String(id), user_id: userA }));
+  assert.equal((await f.subject.listUserDecas()).length, 4999);
+});
+
+test("listUserDecas lanza un error al alcanzar 5000 filas", async () => {
+  const f = fixture();
+  f.state.rows = Array.from({ length: 5000 }, (_, id) => ({ id: String(id), user_id: userA }));
+  await assert.rejects(f.subject.listUserDecas(), /límite de seguridad de 5000 filas/);
+  assert.equal(f.state.rangeCalls.length, 25);
+  assert.deepEqual(f.state.rangeCalls[24], [4800, 4999]);
+});
+
+test("listUserDecas rechaza una página truncada por un límite inferior a 200", async () => {
+  const f = fixture();
+  f.state.rows = Array.from({ length: 250 }, (_, id) => ({ id: String(id), user_id: userA }));
+  f.state.serverMax = 100;
+  await assert.rejects(f.subject.listUserDecas(), /listado de DeCAs esté completo/);
+});
+
+test("listUserDecas rechaza un recuento que cambia durante la lectura", async () => {
+  const f = fixture();
+  f.state.rows = Array.from({ length: 201 }, (_, id) => ({ id: String(id), user_id: userA }));
+  f.state.countByFrom[200] = 202;
+  await assert.rejects(f.subject.listUserDecas(), /listado de DeCAs cambió durante la carga/);
 });
 
 (async () => {

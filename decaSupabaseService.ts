@@ -93,6 +93,9 @@ export type FinalizeDecaEmissionInput = {
 const DECA_COLUMNS =
   "id,user_id,deleted_at,estado,fecha,empresa_habitual_id,cargador,cargador_nif,destinatario,destinatario_nif,destinatario_codigo_postal,destinatario_pais,destinatario_telefono,transportista,transportista_habitual_id,transportista_nif,transportista_direccion,transportista_ciudad,transportista_codigo_postal,transportista_provincia,transportista_pais,transportista_telefono,transportista_email,transportista_notas,mercancia,bultos,peso_bruto,matricula,origen,destino,ciudad_destino,referencia_albaran,observaciones,tipo_parada,created_at,updated_at,emitted_at,pdf_path,pdf_public_url,pdf_version,pdf_sha256,emission_request_id,emission_started_at,emission_error";
 
+const DECA_PAGE_SIZE = 200;
+const DECA_MAX_ROWS = 5000;
+
 const DECA_PDF_BUCKET = "deca-pdf";
 
 const validateOfficialDeCAPdfUrl = (
@@ -287,18 +290,42 @@ export async function getCurrentUserId(): Promise<string | null> {
 
 export async function listUserDecas(): Promise<DecaRow[]> {
   const userId = await requireCurrentUserId();
+  const rows: DecaRow[] = [];
+  let expectedCount: number | null = null;
   // Defensa en profundidad: el listado se limita al propietario. Esto no
   // sustituye a las políticas RLS del servidor.
-  const { data, error } = await supabase
-    .from("decas")
-    .select(DECA_COLUMNS)
-    .eq("user_id", userId)
-    .returns<DecaRow[]>();
+  for (let from = 0; from < DECA_MAX_ROWS; from += DECA_PAGE_SIZE) {
+    const { data, error, count } = await supabase
+      .from("decas")
+      .select(DECA_COLUMNS, { count: "exact" })
+      .eq("user_id", userId)
+      .order("created_at", { ascending: true })
+      .order("id", { ascending: true })
+      .range(from, from + DECA_PAGE_SIZE - 1)
+      .returns<DecaRow[]>();
 
-  if (error) {
-    return throwSupabaseError("No se pudieron cargar los DeCAs", error.message);
+    if (error) {
+      return throwSupabaseError("No se pudieron cargar los DeCAs", error.message);
+    }
+    if (!data || count === null) {
+      throw new Error("No se pudo verificar que el listado de DeCAs esté completo.");
+    }
+    if (expectedCount !== null && count !== expectedCount) {
+      throw new Error("El listado de DeCAs cambió durante la carga.");
+    }
+    expectedCount = count;
+    rows.push(...data);
+    if (rows.length >= DECA_MAX_ROWS) {
+      throw new Error("El listado de DeCAs alcanzó el límite de seguridad de 5000 filas.");
+    }
+    if (data.length < DECA_PAGE_SIZE) {
+      if (rows.length !== count) {
+        throw new Error("No se pudo verificar que el listado de DeCAs esté completo.");
+      }
+      return rows;
+    }
   }
-  return data ?? [];
+  throw new Error("El listado de DeCAs alcanzó el límite de seguridad de 5000 filas.");
 }
 
 export async function insertUserDeca(deca: DeCA): Promise<DecaRow> {
