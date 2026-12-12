@@ -509,9 +509,6 @@ const App: React.FC = () => {
   const initialLocationInputRef = useRef("");
   const [parsingMessage, setParsingMessage] = useState<string | null>(null);
   const [isListening, setIsListening] = useState(false);
-  const [isAppClosed] = useState(false);
-  const isAppClosedRef = useRef(isAppClosed);
-  isAppClosedRef.current = isAppClosed;
   const [isClosingJornada, setIsClosingJornada] = useState(false);
   const isClosingJornadaRef = useRef(false);
   const cloudCloseRef = useRef<(() => Promise<void>) | null>(null);
@@ -672,7 +669,6 @@ const App: React.FC = () => {
   }, [user?.id]);
 
   useEffect(() => {
-    if (isAppClosed) return;
     try {
       // Los datos de paradas y secuencia solo se persisten bajo la clave del
       // usuario autenticado y cuando el estado en memoria corresponde ya a su
@@ -689,7 +685,7 @@ const App: React.FC = () => {
     } catch {
       // ignorar errores de storage
     }
-  }, [deliveries, manualSequence, viewMode, isAppClosed, user, hydratedUserId, kilometrajeInicial, kilometrajeFinal, kilometrajeAsociacionPendiente]);
+  }, [deliveries, manualSequence, viewMode, user, hydratedUserId, kilometrajeInicial, kilometrajeFinal, kilometrajeAsociacionPendiente]);
 
   const handleKilometrajeChange = (kind: "inicial" | "final", value: string) => {
     setKilometrajeNotice("");
@@ -1271,8 +1267,7 @@ const App: React.FC = () => {
       sessionUserRef.current === ownerId &&
       hydratedUserIdRef.current === ownerId &&
       routeContextVersionRef.current === contextVersion &&
-      !isClosingJornadaRef.current &&
-      !isAppClosedRef.current;
+      !isClosingJornadaRef.current;
     if (
       !ownerId ||
       hydratedUserIdRef.current !== ownerId ||
@@ -1483,20 +1478,6 @@ const App: React.FC = () => {
   }
 
   if (!user || passwordRecoveryPending) return <Auth />;
-
-  if (isAppClosed) {
-    return (
-      <div className="fixed inset-0 bg-slate-900 flex flex-col items-center justify-center text-center p-6">
-        <Power size={80} className="text-white mb-8 animate-pulse" />
-        <button
-          onClick={() => window.location.reload()}
-          className="bg-blue-600 text-white px-10 py-5 rounded-3xl font-black shadow-xl uppercase"
-        >
-          Nueva Jornada
-        </button>
-      </div>
-    );
-  }
 
   const handleDragEndList = (event: DragEndEvent) => {
     if (editingLockedRef.current) return;
