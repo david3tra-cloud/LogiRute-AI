@@ -198,6 +198,7 @@ vi.mock("../TransportistasManager", () => ({
 }));
 
 import DeCASection from "../DeCASection";
+import * as emissionWorkflow from "../decaEmissionWorkflow";
 import type { EmpresaHabitual, TransportistaHabitual } from "../types";
 
 const makeCompany = (
@@ -842,5 +843,95 @@ describe("identidades y carga del transportista en DeCASection", () => {
     fireEvent.click(emitButton);
     expect(mocks.getUserDecaById).not.toHaveBeenCalled();
     expect(mocks.decaService.reserveUserDecaEmission).not.toHaveBeenCalled();
+  });
+
+  it.each(["pending", "failed"] as const)(
+    "muestra el motivo y permite reintentar una recuperación con resultado %s",
+    async (status) => {
+      const pending = {
+        id: "pending-emission",
+        fecha: "2026-11-22",
+        cargador: "Cargador",
+        transportista: "Transportista",
+        destinatario: "Destino pendiente",
+        direccionDestino: "Calle 1",
+        ciudadDestino: "Madrid",
+        mercancia: "Cajas",
+        matriculaVehiculo: "1234-ABC",
+        notas: "",
+        estado: "EMITIENDO" as const,
+        createdAt: "2026-11-22T00:00:00.000Z",
+        updatedAt: "2026-11-22T00:00:00.000Z",
+        referenciaAlbaran: "",
+      };
+      const remote = {
+        ...makeRemoteDeCA(pending, pending.id),
+        estado: "EMITIENDO",
+        __local: pending,
+      };
+      mocks.listUserDecas.mockResolvedValue([remote]);
+      const emit = vi.spyOn(emissionWorkflow, "emitDeCA").mockResolvedValue({
+        status,
+        message: "La emisión sigue pendiente. Motivo: Error permanente.",
+      });
+
+      renderSection();
+      fireEvent.click(
+        await screen.findByRole("button", {
+          name: "Abrir DeCA de Destino pendiente",
+        }),
+      );
+
+      await waitFor(() => expect(emit).toHaveBeenCalled());
+      expect((await screen.findByRole("alert")).textContent).toContain(
+        "Motivo: Error permanente",
+      );
+      expect(
+        screen.getByRole("button", { name: "Reintentar emisión" }),
+      ).toBeTruthy();
+    },
+  );
+
+  it("muestra el motivo guardado mientras se recupera una reserva", async () => {
+    const pending = {
+      id: "stored-error",
+      fecha: "2026-11-22",
+      cargador: "Cargador",
+      transportista: "Transportista",
+      destinatario: "Destino con error",
+      direccionDestino: "Calle 1",
+      ciudadDestino: "Madrid",
+      mercancia: "Cajas",
+      matriculaVehiculo: "1234-ABC",
+      notas: "",
+      estado: "EMITIENDO" as const,
+      emissionError: "Error permanente guardado",
+      createdAt: "2026-11-22T00:00:00.000Z",
+      updatedAt: "2026-11-22T00:00:00.000Z",
+      referenciaAlbaran: "",
+    };
+    const remote = {
+      ...makeRemoteDeCA(pending, pending.id),
+      estado: "EMITIENDO",
+      __local: pending,
+    };
+    mocks.listUserDecas.mockResolvedValue([remote]);
+    const recovery = deferred<Awaited<ReturnType<typeof emissionWorkflow.emitDeCA>>>();
+    vi.spyOn(emissionWorkflow, "emitDeCA").mockReturnValue(recovery.promise);
+
+    renderSection();
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "Abrir DeCA de Destino con error",
+      }),
+    );
+
+    expect((await screen.findByRole("alert")).textContent).toContain(
+      "Motivo: Error permanente guardado",
+    );
+    expect(
+      screen.getByRole("button", { name: "Reintentar emisión" }),
+    ).toBeTruthy();
+    recovery.resolve({ status: "pending", message: "La emisión sigue pendiente." });
   });
 });

@@ -15,7 +15,7 @@
     "test:registro": "node registro-regresion.cjs",
     "test:kilometraje-facturacion": "node kilometraje-facturacion-regresion.cjs",
     "test:deca-csv": "node deca-csv-regresion.cjs",
-    "test:deca-emission-batch": "node deca-emission-batch-regression.cjs && node deca-emission-workflow-regression.cjs",
+    "test:deca-emission-batch": "node deca-emission-batch-regression.cjs && node deca-emission-workflow-regression.cjs && node --test deca-emission-safety-regression.cjs",
     "test:deca-emission-failure-rpc": "node deca-emission-failure-rpc-regression.cjs",
     "test:deca-transportista-identity": "node deca-transportista-identity-regression.cjs",
     "test:deca-transportista-integration": "vitest run --config vitest.config.mts",
