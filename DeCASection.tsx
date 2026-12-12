@@ -1107,6 +1107,9 @@ const DeCASection: React.FC<DeCASectionProps> = ({
   const [emissionRetryIds, setEmissionRetryIds] = useState<Set<string>>(
     () => new Set(),
   );
+  const [emissionRetryMessages, setEmissionRetryMessages] = useState<
+    Record<string, string>
+  >({});
   const [view, setView] = useState<SectionView>("list");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const selectedIdRef = useRef(selectedId);
@@ -1281,6 +1284,8 @@ const DeCASection: React.FC<DeCASectionProps> = ({
       emissionReservationGateRef.current.invalidate();
       setEmissionAction("idle");
       setEmissionMessage("");
+      setEmissionRetryIds(new Set());
+      setEmissionRetryMessages({});
       setBulkEmissionMessage("");
       recoveredEmissionIdsRef.current.clear();
       bulkGenerationRef.current += 1;
@@ -3301,8 +3306,9 @@ const DeCASection: React.FC<DeCASectionProps> = ({
     quiet = false,
   ): Promise<DeCAEmissionOutcome> => {
     recoveredEmissionIdsRef.current.add(decaId);
+    const expectedUserId = sessionUserIdRef.current;
     const result = await emitDeCA(decaId, {
-      expectedUserId: sessionUserIdRef.current,
+      expectedUserId,
       gate: emissionReservationGateRef.current,
       getCurrentUserId,
       readRemoteDeCA: getUserDecaById,
@@ -3338,7 +3344,33 @@ const DeCASection: React.FC<DeCASectionProps> = ({
         sessionUserIdRef.current === userId,
     });
 
+    if (!mountedRef.current || sessionUserIdRef.current !== expectedUserId) {
+      return result;
+    }
     if (result.row) integrateRemoteDeCA(result.row);
+    const unresolvedFailure =
+      result.status === "failed" &&
+      (result.row
+        ? result.row.estado === "EMITIENDO"
+        : decas.some(
+            (deca) => deca.id === decaId && deca.estado === "EMITIENDO",
+          ));
+    const showRetryMessage = result.status === "pending" || unresolvedFailure;
+    setEmissionRetryIds((current) => {
+      const next = new Set(current);
+      if (showRetryMessage && result.row?.estado !== "EMITIDO") {
+        next.add(decaId);
+      } else {
+        next.delete(decaId);
+      }
+      return next;
+    });
+    setEmissionRetryMessages((current) => {
+      const next = { ...current };
+      if (showRetryMessage) next[decaId] = result.message;
+      else delete next[decaId];
+      return next;
+    });
     if (!quiet && selectedIdRef.current === decaId) {
       setEmissionAction(result.status === "emitted" ? "success" : "error");
       setEmissionMessage(result.message);
@@ -8519,7 +8551,10 @@ const DeCASection: React.FC<DeCASectionProps> = ({
                     >
                       {emissionAction === "reserving"
                         ? "Recuperando emisión..."
-                        : "Reanudar emisión"}
+                        : emissionRetryIds.has(selectedDeCA.id) ||
+                            selectedDeCA.emissionError
+                          ? "Reintentar emisión"
+                          : "Reanudar emisión"}
                     </button>
                   )}
                   {selectedDeCA.estado === "EMITIDO" &&
@@ -8636,6 +8671,18 @@ const DeCASection: React.FC<DeCASectionProps> = ({
                     {emissionMessage}
                   </p>
                 )}
+                {!emissionMessage &&
+                  (emissionRetryMessages[selectedDeCA.id] ||
+                    (selectedDeCA.estado === "EMITIENDO" &&
+                      selectedDeCA.emissionError)) && (
+                    <p
+                      className="mt-3 text-sm font-medium text-red-700"
+                      role="alert"
+                    >
+                      {emissionRetryMessages[selectedDeCA.id] ||
+                        `La emisión sigue pendiente y la reserva se conserva para evitar duplicados. Motivo: ${selectedDeCA.emissionError}`}
+                    </p>
+                  )}
                 {!isGoogleDriveConfigured() && (
                   <p className="mt-3 text-sm text-slate-600">
                     Google Drive no está configurado en este entorno.

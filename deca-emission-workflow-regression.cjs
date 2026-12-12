@@ -102,7 +102,7 @@ const makeDependencies = (
   {
     failPdfOnceId,
     ambiguousFinalizeId,
-    releaseModeById = {},
+    recordModeById = {},
   } = {},
 ) => {
   const pdfFailures = new Set();
@@ -171,16 +171,17 @@ const makeDependencies = (
     recordFailure: async ({ decaId, emissionRequestId, message, returnToDraft }) => {
       const row = getRow(decaId);
       if (!row) return null;
-      const releaseMode = returnToDraft ? releaseModeById[decaId] : undefined;
-      if (releaseMode === "no-match") return null;
-      if (releaseMode === "ambiguous-before-commit") {
+      assert.equal(returnToDraft, false, "no se debe liberar automáticamente");
+      const recordMode = emissionRequestId ? recordModeById[decaId] : undefined;
+      if (recordMode === "no-match") return null;
+      if (recordMode === "ambiguous-before-commit") {
         throw new Error("Respuesta local ambigua antes del commit.");
       }
-      if (releaseMode === "emitted-race") {
+      if (recordMode === "emitted-race") {
         row.estado = "EMITIDO";
-        row.emitted_at = "2026-11-11T12:01:00.000Z";
+        row.emitted_at = "2026-11-11T12:00:00.000Z";
         row.pdf_path = `local-test-user/${decaId}/v1-request-${decaId}.pdf`;
-        row.pdf_public_url = `https://local-test.invalid/${decaId}.pdf`;
+        row.pdf_public_url = `https://local-test.invalid/${decaId}/request-${decaId}.pdf`;
         row.pdf_version = 1;
         row.pdf_sha256 = "a".repeat(64);
         return null;
@@ -196,13 +197,8 @@ const makeDependencies = (
         return null;
       }
       row.emission_error = message;
-      if (returnToDraft) {
-        row.estado = "BORRADOR";
-        row.emission_request_id = null;
-        row.emission_started_at = null;
-        if (releaseMode === "ambiguous-after-commit") {
-          throw new Error("Respuesta local ambigua después del commit.");
-        }
+      if (recordMode === "ambiguous-after-commit") {
+        throw new Error("Respuesta local ambigua después del commit.");
       }
       return { ...row };
     },
@@ -285,24 +281,24 @@ const runWorkflowBatch = (ids, rows, dependencies) =>
     dependencies,
   );
   assert.equal(
-    firstResults.filter((result) => result.outcome.status === "failed").length,
+    firstResults.filter((result) => result.outcome.status === "pending").length,
     1,
   );
-  assert.equal(rows.get(failedId).estado, "BORRADOR");
+  assert.equal(rows.get(failedId).estado, "EMITIENDO");
   assert.match(rows.get(failedId).emission_error, /Fallo local simulado/);
   assert.equal([...rows.values()].filter((row) => row.estado === "EMITIDO").length, 39);
 
   const retryIds = [...rows.values()]
-    .filter((row) => row.estado === "BORRADOR")
+    .filter((row) => row.estado === "EMITIENDO")
     .map((row) => row.id);
   assert.deepEqual(retryIds, [failedId]);
   const retryResults = await runWorkflowBatch(retryIds, rows, dependencies);
   assert.equal(retryResults[0].outcome.status, "emitted");
   assert.equal(rows.get(failedId).estado, "EMITIDO");
   assert.equal([...rows.values()].filter((row) => row.estado === "EMITIDO").length, 40);
-  assert.equal(counts().reservations, 41);
+  assert.equal(counts().reservations, 40);
   assert.equal(counts().finalizations, 40);
-  console.log("PASS: fallo parcial vuelve a BORRADOR con motivo; el reintento solo emite esa fila.");
+  console.log("PASS: fallo parcial conserva la reserva y el reintento solo emite esa fila.");
 
   const pending = makeRow("recovered", "EMITIENDO");
   pending.emission_request_id = "request-recovered";
@@ -321,19 +317,19 @@ const runWorkflowBatch = (ids, rows, dependencies) =>
   for (const [mode, expectedStatus, expectedState] of [
     ["no-match", "pending", "EMITIENDO"],
     ["ambiguous-before-commit", "pending", "EMITIENDO"],
-    ["ambiguous-after-commit", "failed", "BORRADOR"],
+    ["ambiguous-after-commit", "pending", "EMITIENDO"],
     ["emitted-race", "emitted", "EMITIDO"],
   ]) {
-    const row = makeRow(`release-${mode}`);
-    const releaseCase = makeDependencies(new Map([[row.id, row]]), {
+    const row = makeRow(`record-${mode}`);
+    const recordCase = makeDependencies(new Map([[row.id, row]]), {
       failPdfOnceId: row.id,
-      releaseModeById: { [row.id]: mode },
+      recordModeById: { [row.id]: mode },
     });
-    const result = await emitDeCA(row.id, releaseCase.dependencies);
+    const result = await emitDeCA(row.id, recordCase.dependencies);
     assert.equal(result.status, expectedStatus);
     assert.equal(
-      releaseCase.dependencies.readRemoteDeCA
-        ? (await releaseCase.dependencies.readRemoteDeCA(row.id)).estado
+      recordCase.dependencies.readRemoteDeCA
+        ? (await recordCase.dependencies.readRemoteDeCA(row.id)).estado
         : row.estado,
       expectedState,
     );
@@ -341,8 +337,8 @@ const runWorkflowBatch = (ids, rows, dependencies) =>
       assert.equal(row.emission_request_id, `request-${row.id}`);
     }
   }
-  console.log("PASS: no-match y RPC ambiguo no liberan por sí solos; se reconcilian.");
-  console.log("PASS: release confirmado se reconcilia como borrador; carrera emitida no se revierte.");
+  console.log("PASS: errores o respuestas ambiguas al registrar el motivo conservan la reserva.");
+  console.log("PASS: una emisión concurrente confirmada se reconcilia sin liberar.");
 
   const ambiguous = makeRow("ambiguous");
   const ambiguousRows = new Map([[ambiguous.id, ambiguous]]);

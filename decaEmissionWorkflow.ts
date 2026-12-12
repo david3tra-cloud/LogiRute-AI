@@ -104,13 +104,22 @@ const reservationErrorMessage = (
   }
 };
 
-const validEmittedRow = (row: DecaRow, requestId: string) =>
+const validEmittedRow = (
+  row: DecaRow,
+  requestId: string,
+  emittedAt: string,
+  location: OfficialDeCAPdfLocation,
+  pdfSha256?: string,
+) =>
   row.estado === "EMITIDO" &&
   row.emission_request_id === requestId &&
+  row.emitted_at === emittedAt &&
+  row.pdf_path === location.path &&
+  row.pdf_public_url === location.publicUrl &&
   row.pdf_version === 1 &&
   typeof row.pdf_sha256 === "string" &&
   /^[a-f0-9]{64}$/i.test(row.pdf_sha256) &&
-  Boolean(row.pdf_path && row.pdf_public_url && row.emitted_at);
+  (pdfSha256 === undefined || row.pdf_sha256 === pdfSha256);
 
 export const emitDeCA = async (
   decaId: string,
@@ -130,6 +139,30 @@ export const emitDeCA = async (
   ) =>
     deps.gate.isCurrent(activeLease) && deps.isCurrent(activeLease, userId);
   let requestId: string | undefined;
+  let emittedAt: string | undefined;
+  let location: OfficialDeCAPdfLocation | undefined;
+  let pdfSha256: string | undefined;
+
+  const reconcileEmitted = (row: DecaRow): WorkflowResult => {
+    if (
+      requestId &&
+      emittedAt &&
+      location &&
+      validEmittedRow(row, requestId, emittedAt, location, pdfSha256)
+    ) {
+      return {
+        status: "emitted",
+        message: "La emisión se confirmó al consultar el estado remoto.",
+        row,
+      };
+    }
+    return {
+      status: "pending",
+      message:
+        "El DeCA figura emitido, pero no se pudo confirmar que corresponda a este intento. Revisa el documento antes de continuar.",
+      row,
+    };
+  };
 
   try {
     const userId = deps.expectedUserId;
@@ -263,6 +296,7 @@ export const emitDeCA = async (
       };
     }
     requestId = remote.emission_request_id;
+    emittedAt = remote.emission_started_at;
 
     try {
       if (!isCurrent(lease, userId)) {
@@ -273,19 +307,16 @@ export const emitDeCA = async (
         };
       }
 
-      const location = await deps.getPdfLocation(decaId, requestId);
+      location = await deps.getPdfLocation(decaId, requestId);
       const refreshed = await deps.readRemoteDeCA(decaId);
       if (
         !refreshed ||
         refreshed.estado !== "EMITIENDO" ||
-        refreshed.emission_request_id !== requestId
+        refreshed.emission_request_id !== requestId ||
+        refreshed.emission_started_at !== emittedAt
       ) {
         if (refreshed?.estado === "EMITIDO") {
-          return {
-            status: "emitted",
-            message: "La consulta remota confirma que el DeCA ya está emitido.",
-            row: refreshed,
-          };
+          return reconcileEmitted(refreshed);
         }
         return {
           status: "pending",
@@ -316,7 +347,7 @@ export const emitDeCA = async (
         deca,
         location.publicUrl,
         {
-          emittedAt: refreshed.emission_started_at!,
+          emittedAt,
           documentoId: `DECA-${refreshed.id}`,
           cargadorNif: refreshed.cargador_nif,
           destinatarioNif: refreshed.destinatario_nif,
@@ -324,7 +355,7 @@ export const emitDeCA = async (
         carrier,
         recipient,
       );
-      let pdfSha256 = await deps.calculateSha256(pdf.blob);
+      pdfSha256 = await deps.calculateSha256(pdf.blob);
       const upload = await deps.uploadPdf(location, pdf.blob);
       if (upload.alreadyExists) {
         if (!upload.storedSha256) {
@@ -338,7 +369,7 @@ export const emitDeCA = async (
       const finalized = await deps.finalize({
         decaId,
         emissionRequestId: requestId,
-        emittedAt: refreshed.emission_started_at!,
+        emittedAt,
         location,
         pdfSha256,
       });
@@ -376,8 +407,7 @@ export const emitDeCA = async (
             if (stored) {
               return {
                 status: "pending",
-                message:
-                  "No se pudo confirmar el resultado. La reserva queda pendiente y se reintentará su recuperación.",
+                message: `No se pudo confirmar el resultado. La reserva queda pendiente. Motivo: ${message}`,
                 row: stored,
               };
             }
@@ -390,8 +420,7 @@ export const emitDeCA = async (
         }
         return {
           status: "pending",
-          message:
-            "No se pudo consultar ni actualizar el estado remoto; no se liberó la reserva.",
+          message: `No se pudo consultar ni actualizar el estado remoto; no se liberó la reserva. Motivo: ${message}`,
         };
       }
 
@@ -402,53 +431,36 @@ export const emitDeCA = async (
         };
       }
       if (current.estado === "EMITIDO") {
-        if (
-          requestId &&
-          validEmittedRow(current, requestId)
-        ) {
-          return {
-            status: "emitted",
-            message: "La emisión se confirmó al consultar el estado remoto.",
-            row: current,
-          };
-        }
-        return {
-          status: "emitted",
-          message: "El estado remoto confirma que el DeCA ya está emitido.",
-          row: current,
-        };
+        return reconcileEmitted(current);
       }
       if (
         requestId &&
         current.estado === "EMITIENDO" &&
         current.emission_request_id === requestId
       ) {
-        let failed: DecaRow | null = null;
-        let releaseError: unknown;
+        let stored: DecaRow | null;
         try {
-          failed = await deps.recordFailure({
+          stored = await deps.recordFailure({
             decaId,
             emissionRequestId: requestId,
             message,
-            returnToDraft: true,
+            returnToDraft: false,
           });
-        } catch (error) {
-          releaseError = error;
+        } catch (recordError) {
           console.error(
-            "No se pudo confirmar la liberación de la reserva del DeCA.",
-            error,
+            "No se pudo registrar el error de emisión pendiente.",
+            recordError,
           );
-        }
-        if (
-          failed?.id === decaId &&
-          failed.user_id === userId &&
-          failed.estado === "BORRADOR" &&
-          failed.emission_request_id === null
-        ) {
           return {
-            status: "failed",
-            message,
-            row: failed,
+            status: "pending",
+            message: `La emisión sigue pendiente. Motivo: ${message}. No se pudo guardar el error; consulta el estado remoto antes de reintentar.`,
+          };
+        }
+        if (stored) {
+          return {
+            status: "pending",
+            message: `La emisión sigue pendiente y la reserva se conserva para evitar duplicados. Motivo: ${message}`,
+            row: stored,
           };
         }
 
@@ -457,21 +469,16 @@ export const emitDeCA = async (
           latest = await deps.readRemoteDeCA(decaId);
         } catch (reconcileError) {
           console.error(
-            "No se pudo reconciliar el estado después de intentar liberar el DeCA.",
+            "No se pudo reconciliar el estado después de registrar el error.",
             reconcileError,
           );
           return {
             status: "pending",
-            message:
-              "No se pudo confirmar la liberación. La reserva no se considera liberada y debe reconciliarse.",
+            message: `La emisión sigue pendiente. Motivo: ${message}. No se pudo confirmar el estado remoto ni guardar el error.`,
           };
         }
         if (latest?.estado === "EMITIDO") {
-          return {
-            status: "emitted",
-            message: "La emisión se confirmó al reconciliar el estado remoto.",
-            row: latest,
-          };
+          return reconcileEmitted(latest);
         }
         if (latest?.estado === "BORRADOR") {
           return {
@@ -484,32 +491,15 @@ export const emitDeCA = async (
           latest?.estado === "EMITIENDO" &&
           latest.emission_request_id === requestId
         ) {
-          let stored: DecaRow | null = null;
-          try {
-            stored = await deps.recordFailure({
-              decaId,
-              emissionRequestId: requestId,
-              message,
-              returnToDraft: false,
-            });
-          } catch (recordError) {
-            console.error(
-              "No se pudo registrar el error sin liberar la reserva pendiente.",
-              recordError,
-            );
-          }
           return {
             status: "pending",
-            message:
-              releaseError || !failed
-                ? "No se confirmó la liberación. El DeCA sigue reservado en EMITIENDO para reconciliarlo sin duplicar la emisión."
-                : "El DeCA sigue reservado. Se conserva EMITIENDO para recuperarlo sin duplicar la emisión.",
-            row: stored ?? latest,
+            message: `La emisión sigue pendiente. Motivo: ${message}. No se pudo guardar el error; la reserva se conserva.`,
+            row: latest,
           };
         }
         return {
           status: "pending",
-          message: "El estado cambió durante la reconciliación.",
+          message: `El estado cambió durante la reconciliación. Motivo: ${message}`,
           row: latest ?? undefined,
         };
       }
