@@ -338,123 +338,12 @@ const SUGGESTIBLE_FIELD_LABELS: Record<SuggestibleField, string> = {
   referenciaAlbaran: "Referencia de albarán",
 };
 
-type OCRLine = { original: string; normalized: string; offsets: number[] };
-type OCRLabel = { index: number; end: number };
-
-const normalizeOCRLine = (original: string): OCRLine => {
-  let normalized = "";
-  const offsets: number[] = [];
-  let pendingSpace = false;
-  let spaceOffset = 0;
-
-  for (let index = 0; index < original.length; index += 1) {
-    const character = original[index];
-    if (/\s/.test(character)) {
-      if (normalized && !pendingSpace) {
-        pendingSpace = true;
-        spaceOffset = index;
-      }
-      continue;
-    }
-
-    if (pendingSpace) {
-      normalized += " ";
-      offsets.push(spaceOffset);
-      pendingSpace = false;
-    }
-    const clean = character
-      .normalize("NFD")
-      .replace(/[\u0300-\u036f]/g, "")
-      .toUpperCase();
-    normalized += clean;
-    for (let charIndex = 0; charIndex < clean.length; charIndex += 1) {
-      offsets.push(index);
-    }
-  }
-  return { original, normalized, offsets };
-};
-
-const LABEL_ALIASES: Record<string, string[]> = {
-  date: ["FECHA"],
-  sender: ["REMITENTE", "EXPEDIDOR", "ORIGEN"],
-  recipient: ["DESTINATARIO", "CONSIGNATARIO", "CLIENTE", "ENTREGA"],
-  address: ["DIRECCION"],
-  city: ["POBLACION", "CIUDAD"],
-  weight: ["PESO", "PESC", "PFSO"],
-  packages: ["BULTOS", "BULIOS", "PALETS", "PALET", "UNIDADES"],
-  reference: ["ALBARAN", "REFERENCIA", "REF", "RFF", "REE", "PEDIDO"],
-  goods: ["MERCANCIA", "DESCRIPCION", "CONCEPTO", "DETALLE", "ARTICULO"],
-};
-
-const levenshteinAtMostOne = (left: string, right: string) => {
-  if (Math.abs(left.length - right.length) > 1) return false;
-  let leftIndex = 0;
-  let rightIndex = 0;
-  let differences = 0;
-  while (leftIndex < left.length && rightIndex < right.length) {
-    if (left[leftIndex] === right[rightIndex]) {
-      leftIndex += 1;
-      rightIndex += 1;
-      continue;
-    }
-    differences += 1;
-    if (differences > 1) return false;
-    if (left.length > right.length) leftIndex += 1;
-    else if (right.length > left.length) rightIndex += 1;
-    else {
-      leftIndex += 1;
-      rightIndex += 1;
-    }
-  }
-  return (
-    differences +
-      Number(leftIndex < left.length || rightIndex < right.length) <=
-    1
-  );
-};
-
-const findLabel = (line: OCRLine, aliases: string[]): OCRLabel | undefined => {
-  const tokens = [...line.normalized.matchAll(/[A-Z0-9]+/g)];
-  for (const token of tokens) {
-    const value = token[0];
-    const alias = aliases.find(
-      (candidate) =>
-        value === candidate ||
-        (candidate.length >= 5 && levenshteinAtMostOne(value, candidate)),
-    );
-    if (alias)
-      return {
-        index: token.index ?? 0,
-        end: (token.index ?? 0) + value.length,
-      };
-  }
-  return undefined;
-};
-
 const uniqueValue = (values: string[]) => {
   const distinct = [
     ...new Set(values.map((value) => value.trim()).filter(Boolean)),
   ];
   return distinct.length === 1 ? distinct[0] : undefined;
 };
-
-const isAdministrativeLine = (line: OCRLine) =>
-  /\b(?:TOTAL FACTURA|RECIBIDO|FIRMA|IVA|PORTES|NIF|CIF|TELEFONO|TELEF|FAX)\b/.test(
-    line.normalized,
-  ) ||
-  /^\d{5}$/.test(line.normalized) ||
-  /^(?:ES)?[A-Z]?\d{7,8}[A-Z]?$/.test(line.normalized) ||
-  /^(?:\+?\d[\d\s()./-]{7,})$/.test(line.normalized);
-
-const isSenderMarker = (line: OCRLine) =>
-  Boolean(findLabel(line, LABEL_ALIASES.sender)) ||
-  (/\bPLAZA\b/.test(line.normalized) && /\bORIGEN\b/.test(line.normalized));
-
-const isRecipientMarker = (line: OCRLine) =>
-  Boolean(findLabel(line, LABEL_ALIASES.recipient));
-
-const isGoodsMarker = (line: OCRLine) =>
-  Boolean(findLabel(line, LABEL_ALIASES.goods));
 
 const extractRegionalSuggestions = (
   regions: DachserRegionTexts,
