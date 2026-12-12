@@ -374,12 +374,6 @@ const normalizeOCRLine = (original: string): OCRLine => {
   return { original, normalized, offsets };
 };
 
-const cleanOCRLines = (text: string) =>
-  text
-    .split(/\r?\n/)
-    .map((line) => normalizeOCRLine(line.trim()))
-    .filter((line) => line.normalized.length >= 3);
-
 const LABEL_ALIASES: Record<string, string[]> = {
   date: ["FECHA"],
   sender: ["REMITENTE", "EXPEDIDOR", "ORIGEN"],
@@ -437,14 +431,6 @@ const findLabel = (line: OCRLine, aliases: string[]): OCRLabel | undefined => {
   return undefined;
 };
 
-const valueAfterLabel = (line: OCRLine, label: OCRLabel) => {
-  const originalStart = line.offsets[label.end] ?? line.original.length;
-  return line.original
-    .slice(originalStart)
-    .replace(/^[\s:;#№º°.-]+/, "")
-    .trim();
-};
-
 const uniqueValue = (values: string[]) => {
   const distinct = [
     ...new Set(values.map((value) => value.trim()).filter(Boolean)),
@@ -460,8 +446,6 @@ const isAdministrativeLine = (line: OCRLine) =>
   /^(?:ES)?[A-Z]?\d{7,8}[A-Z]?$/.test(line.normalized) ||
   /^(?:\+?\d[\d\s()./-]{7,})$/.test(line.normalized);
 
-const normalizeCandidates = (values: string[]) => uniqueValue(values);
-
 const isSenderMarker = (line: OCRLine) =>
   Boolean(findLabel(line, LABEL_ALIASES.sender)) ||
   (/\bPLAZA\b/.test(line.normalized) && /\bORIGEN\b/.test(line.normalized));
@@ -471,30 +455,6 @@ const isRecipientMarker = (line: OCRLine) =>
 
 const isGoodsMarker = (line: OCRLine) =>
   Boolean(findLabel(line, LABEL_ALIASES.goods));
-
-const isRecipientBlockBoundary = (line: OCRLine) =>
-  isSenderMarker(line) ||
-  isRecipientMarker(line) ||
-  isGoodsMarker(line) ||
-  /\b(?:OBSERVACIONES|FIRMA|RECIBIDO|TOTAL|IVA|PORTES)\b/.test(
-    line.normalized,
-  ) ||
-  Boolean(findLabel(line, LABEL_ALIASES.reference)) ||
-  Boolean(findLabel(line, LABEL_ALIASES.weight)) ||
-  Boolean(findLabel(line, LABEL_ALIASES.packages));
-
-const isPostalOrContactLine = (line: OCRLine) =>
-  /\b\d{5}\b/.test(line.normalized) ||
-  isAdministrativeLine(line) ||
-  /\b(?:NIF|CIF|TEL|TELEFONO|FAX)\b/.test(line.normalized);
-
-const isAddressLine = (line: OCRLine) =>
-  /(?:\bCALLE\b|\bC\/|\bAVENIDA\b|\bAVDA\b|\bAV\b|\bPLAZA\b|\bPOLIGONO\b|\bPOL\.|\bCAMINO\b|\bCARRETERA\b|\bKM\b)/.test(
-    line.normalized,
-  ) || /\b\d{5}\b/.test(line.normalized);
-
-const indexOfLabel = (line: OCRLine, pattern: RegExp) =>
-  pattern.exec(line.normalized)?.index ?? -1;
 
 const extractRegionalSuggestions = (
   regions: DachserRegionTexts,
